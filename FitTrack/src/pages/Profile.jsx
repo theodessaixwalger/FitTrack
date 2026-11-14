@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { User, Target, Medal, TrendUp, Gear, Bell, ShieldCheck, Question, SignOut, CaretRight, Crown, Calendar, PencilSimple, FloppyDisk, X, Plus, Trash } from '@phosphor-icons/react';
+import { User, Target, Medal, TrendUp, Gear, Bell, ShieldCheck, Question, SignOut, CaretRight, Calendar, PencilSimple, FloppyDisk, X, Plus, Trash } from '@phosphor-icons/react';
 import { useAuth } from "../context/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { getUserProfile, updateUserProfile } from "../services/profileService";
@@ -338,61 +338,6 @@ function Profile() {
       </div>
 
       <div className="page-content">
-        <div
-          className="card glow-card glow-accent"
-          style={{
-            color: "var(--text-primary)",
-          }}
-        >
-          <div className="card-body">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    marginBottom: "8px",
-                  }}
-                >
-                  <Crown size={24} style={{ color: "var(--accent)" }} />
-                  <span
-                    style={{
-                      fontSize: "16px",
-                      fontWeight: "800",
-                      textTransform: "uppercase",
-                      letterSpacing: "1px",
-                    }}
-                  >
-                    Premium
-                  </span>
-                </div>
-                <p
-                  style={{
-                    fontSize: "14px",
-                    opacity: "0.9",
-                    fontWeight: "500",
-                    lineHeight: "1.5",
-                  }}
-                >
-                  Accès illimité à tous les programmes et fonctionnalités avancées
-                </p>
-              </div>
-            </div>
-            <button
-              className="btn"
-            >
-              Passer à Premium
-            </button>
-          </div>
-        </div>
-
         <div className="section">
           <div
             style={{
