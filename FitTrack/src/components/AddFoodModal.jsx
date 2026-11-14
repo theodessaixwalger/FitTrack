@@ -57,6 +57,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   const [portionName, setPortionName] = useState('')
   const [portionError, setPortionError] = useState('')
   const [savingPortion, setSavingPortion] = useState(false)
+  const [selectedPortionId, setSelectedPortionId] = useState(null)
+  const [portionCount, setPortionCount] = useState('1') // nombre de portions à ajouter
   // Vrai quand l'aliment vient d'être choisi : la 1re portion enregistrée devient
   // la quantité par défaut. Faux après restauration d'un brouillon (quantité conservée).
   const applyFirstPortionRef = useRef(false)
@@ -133,6 +135,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
     setPortionName('')
     setPortionQuantity('')
     setPortionError('')
+    setSelectedPortionId(null)
+    setPortionCount('1')
     if (!selectedFoodId) return
 
     let cancelled = false
@@ -143,7 +147,12 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
         // Aliment qui a des portions : on ouvre l'onglet Portion sur la première
         if (applyFirstPortionRef.current && data.length > 0) {
           setQuantity(String(Number(data[0].quantity)))
+          setSelectedPortionId(data[0].id)
           setQuantityTab('portion')
+        } else if (!applyFirstPortionRef.current) {
+          // Brouillon restauré : on retrouve la portion correspondant à la quantité
+          const match = data.find(p => Number(p.quantity) === parseFloat(quantity))
+          if (match) setSelectedPortionId(match.id)
         }
         applyFirstPortionRef.current = false
       })
@@ -159,7 +168,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
     try {
       const portion = await addFoodPortion(selectedFood.id, portionName, qty)
       setPortions((prev) => [...prev, portion])
-      setQuantity(String(Number(portion.quantity)))
+      selectPortion(portion)
       setPortionName('')
       setPortionQuantity('')
     } catch (error) {
@@ -168,6 +177,26 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
     } finally {
       setSavingPortion(false)
     }
+  }
+
+  const portionTotal = (portion, count) =>
+    String(Math.round(Number(portion.quantity) * (parseFloat(count) || 0) * 10) / 10)
+
+  const selectPortion = (portion) => {
+    setSelectedPortionId(portion.id)
+    setPortionCount('1')
+    setQuantity(portionTotal(portion, 1))
+  }
+
+  // Portion active seulement si la quantité correspond toujours à portion × nombre
+  // (elle peut avoir été modifiée depuis l'onglet Quantité)
+  const activePortion = portions.find(p =>
+    p.id === selectedPortionId && portionTotal(p, portionCount) === String(parseFloat(quantity) || 0)
+  ) || null
+
+  const changePortionCount = (value) => {
+    setPortionCount(value)
+    if (activePortion) setQuantity(portionTotal(activePortion, value))
   }
 
   const handleDeletePortion = async (portion) => {
@@ -583,7 +612,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                     </p>
                   )}
                   {portions.map(portion => {
-                    const active = parseFloat(quantity) === Number(portion.quantity)
+                    const active = activePortion?.id === portion.id
                     return (
                       <div
                         key={portion.id}
@@ -597,7 +626,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                       >
                         <button
                           type="button"
-                          onClick={() => setQuantity(String(Number(portion.quantity)))}
+                          onClick={() => { if (!active) selectPortion(portion) }}
                           style={{
                             flex: 1, minWidth: 0, display: 'flex', justifyContent: 'space-between', gap: '12px',
                             padding: '13px 4px 13px 14px', border: 'none', background: 'none', cursor: 'pointer',
@@ -621,6 +650,60 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                       </div>
                     )
                   })}
+
+                  {/* Nombre de portions à ajouter */}
+                  {activePortion && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
+                      <span style={{ flex: 1, minWidth: 0, fontSize: '13px', fontWeight: '700', color: 'var(--text-secondary)' }}>
+                        Nombre
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Une portion de moins"
+                        onClick={() => changePortionCount(String(Math.max(1, Math.round(((parseFloat(portionCount) || 0) - 1) * 10) / 10)))}
+                        style={{
+                          width: '40px', height: '40px', borderRadius: 'var(--r-sm)', flexShrink: 0,
+                          border: 'none', background: 'var(--surface)', boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
+                          fontSize: '20px', fontWeight: '300', cursor: 'pointer', color: 'var(--text-primary)',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center'
+                        }}
+                      >−</button>
+                      <div style={{ position: 'relative', width: '76px', flexShrink: 0 }}>
+                        <span style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', fontSize: '15px', fontWeight: '700', color: 'var(--text-secondary)', pointerEvents: 'none' }}>×</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label="Nombre de portions"
+                          value={portionCount}
+                          onChange={e => changePortionCount(sanitizeDecimal(e.target.value))}
+                          style={{
+                            width: '100%', height: '40px', padding: '0 10px 0 26px',
+                            borderRadius: 'var(--r-sm)', border: '1.5px solid var(--border-strong)',
+                            fontSize: '18px', fontWeight: '800', fontVariantNumeric: 'tabular-nums',
+                            textAlign: 'center', outline: 'none', color: 'var(--text-primary)', background: 'var(--surface)'
+                          }}
+                          onFocus={e => e.currentTarget.style.borderColor = 'var(--accent)'}
+                          onBlur={e => e.currentTarget.style.borderColor = 'var(--border-strong)'}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Une portion de plus"
+                        onClick={() => changePortionCount(String(Math.round(((parseFloat(portionCount) || 0) + 1) * 10) / 10))}
+                        style={{
+                          width: '40px', height: '40px', borderRadius: 'var(--r-sm)', flexShrink: 0,
+                          border: 'none', background: 'var(--surface)', boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
+                          fontSize: '20px', fontWeight: '300', cursor: 'pointer', color: 'var(--text-primary)',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center'
+                        }}
+                      >+</button>
+                    </div>
+                  )}
+                  {activePortion && (parseFloat(portionCount) || 0) !== 1 && (
+                    <p style={{ margin: 0, fontSize: '13px', fontWeight: '600', color: 'var(--text-secondary)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {portionCount || 0} × {activePortion.name} = {parseFloat(quantity) || 0}{selectedFood.serving_unit}
+                    </p>
+                  )}
 
                   {/* Nouvelle portion */}
                   <div style={{ display: 'flex', gap: '8px', marginTop: portions.length ? '8px' : 0 }}>
