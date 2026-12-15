@@ -2,6 +2,7 @@ import { ArrowLeft, ShieldCheck, Lock, Eye, Trash, DownloadSimple, WarningCircle
 import { useNavigate } from 'react-router-dom'
 import { useState, useEffect } from 'react'
 import { supabase } from '../config/supabase'
+import { getLocalDateKey } from '../utils/dateUtils'
 
 function Privacy() {
   const navigate = useNavigate()
@@ -87,7 +88,7 @@ function Privacy() {
         const url = URL.createObjectURL(blob)
         const a = document.createElement('a')
         a.href = url
-        a.download = `fittrack-data-${new Date().toISOString().split('T')[0]}.json`
+        a.download = `fittrack-data-${getLocalDateKey()}.json`
         a.click()
         URL.revokeObjectURL(url)
       }

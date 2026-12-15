@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FilePlus, Fire } from '@phosphor-icons/react'
 import { saveUserProfile } from '../services/profileService'
+import { getLocalDateKey } from '../utils/dateUtils'
 import '../index.css'
 
 function Onboarding() {
@@ -55,7 +56,7 @@ function Onboarding() {
 
       case 'date_of_birth':
         if (value) {
-          const birthDate = new Date(value)
+          const birthDate = new Date(`${value}T00:00:00`) // minuit local, pas UTC
           const today = new Date()
           const age = today.getFullYear() - birthDate.getFullYear()
           const monthDiff = today.getMonth() - birthDate.getMonth()
@@ -195,7 +196,7 @@ function Onboarding() {
           className="form-input"
           value={formData.date_of_birth}
           onChange={(e) => updateField('date_of_birth', e.target.value)}
-          max={new Date().toISOString().split('T')[0]}
+          max={getLocalDateKey()}
         />
         {errors.date_of_birth && <span className="error-message">{errors.date_of_birth}</span>}
       </div>

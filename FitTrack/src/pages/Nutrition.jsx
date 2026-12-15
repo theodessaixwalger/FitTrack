@@ -15,6 +15,7 @@ function Nutrition() {
     meals,
     dailyNutrition,
     loading,
+    today,
     calorieGoal,
     proteinGoal,
     carbsGoal,
@@ -42,8 +43,6 @@ function Nutrition() {
   const [selectedMealType, setSelectedMealType] = useState(savedModalState?.selectedMealType || null)
   const [deletingItem, setDeletingItem] = useState(null)
 
-  const today = new Date().toISOString().split('T')[0]
-
   useEffect(() => {
     try {
       if (isModalOpen) {
@@ -64,10 +63,14 @@ function Nutrition() {
   const getOrCreateMeal = async (mealType) => {
     const existing = meals.find(m => m.meal_type === mealType)
     if (existing) return existing
-    if (!pendingMealsRef.current[mealType]) {
-      pendingMealsRef.current[mealType] = createMeal(user.id, mealType, today)
+    const key = `${today}:${mealType}`
+    if (!pendingMealsRef.current[key]) {
+      pendingMealsRef.current[key] = createMeal(user.id, mealType, today).catch((error) => {
+        delete pendingMealsRef.current[key] // permettre un nouvel essai après un échec
+        throw error
+      })
     }
-    return pendingMealsRef.current[mealType]
+    return pendingMealsRef.current[key]
   }
 
   const handleAddFood = async (food) => {

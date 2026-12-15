@@ -1,4 +1,5 @@
 import { supabase } from '../config/supabase'
+import { getLocalDateKey } from '../utils/dateUtils'
 
 // Récupérer les repas d'un jour spécifique
 export const getMealsByDate = async (userId, date) => {
@@ -30,7 +31,7 @@ export const getMealsByDate = async (userId, date) => {
 }
 
 // Créer un nouveau repas
-export const createMeal = async (userId, mealType, date = new Date().toISOString().split('T')[0]) => {
+export const createMeal = async (userId, mealType, date = getLocalDateKey()) => {
   const { data, error } = await supabase
     .from('meals')
     .insert([{

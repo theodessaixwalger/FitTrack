@@ -11,7 +11,7 @@ import RecipeDetailModal from '../components/RecipeDetailModal'
 function Recipes() {
     const navigate = useNavigate()
     const { user } = useAuth()
-    const { refreshNutrition } = useNutrition()
+    const { refreshNutrition, meals, today } = useNutrition()
 
     const [recipes, setRecipes] = useState([])
     const [loading, setLoading] = useState(true)
@@ -21,8 +21,6 @@ function Recipes() {
     const [showEdit, setShowEdit] = useState(false)
     const [recipeToEdit, setRecipeToEdit] = useState(null)
     const [deletingId, setDeletingId] = useState(null)
-
-    const today = new Date().toISOString().split('T')[0]
 
     useEffect(() => {
         const main = document.querySelector('main')
@@ -60,9 +58,7 @@ function Recipes() {
 
     const handleAddToMeal = async (recipe, servings, mealType) => {
         // Trouver ou créer le repas du jour
-        const { createMeal: cm } = await import('../services/mealService')
-        // On utilise directement createMeal
-        const meal = await createMeal(user.id, mealType, today)
+        const meal = meals.find(m => m.meal_type === mealType) ?? await createMeal(user.id, mealType, today)
         await addRecipeToMeal(meal.id, recipe, servings)
         await refreshNutrition()
     }

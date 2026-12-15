@@ -1,11 +1,14 @@
 // src/context/NutritionContext.jsx
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useRef } from 'react'
 import { getMealsByDate, calculateDailyNutrition } from '../services/mealService'
 import { getUserProfile, updateUserProfile } from '../services/profileService'
 import { logActivity } from '../services/streakService'
 import { useAuth } from './AuthContext'
+import { getLocalDateKey } from '../utils/dateUtils'
 
 const NutritionContext = createContext()
+
+const EMPTY_NUTRITION = { calories: 0, proteins: 0, carbs: 0, fats: 0 }
 
 export function useNutrition() {
   const context = useContext(NutritionContext)
@@ -19,12 +22,7 @@ export function NutritionProvider({ children }) {
   const { user } = useAuth()
 
   const [meals, setMeals] = useState([])
-  const [dailyNutrition, setDailyNutrition] = useState({
-    calories: 0,
-    proteins: 0,
-    carbs: 0,
-    fats: 0
-  })
+  const [dailyNutrition, setDailyNutrition] = useState(EMPTY_NUTRITION)
 
   const [nutritionGoals, setNutritionGoals] = useState({
     calorieGoal: 2700,
@@ -36,7 +34,23 @@ export function NutritionProvider({ children }) {
   const [loading, setLoading] = useState(true)
   const [lastUpdate, setLastUpdate] = useState(Date.now())
 
-  const today = new Date().toISOString().split('T')[0]
+  // Jour local affiché : change à minuit ou au retour sur l'app (mobile en veille)
+  const [today, setToday] = useState(() => getLocalDateKey())
+  const latestDateRef = useRef(today)
+
+  useEffect(() => {
+    const syncDate = () => setToday(getLocalDateKey())
+    const now = new Date()
+    const msToMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) - now
+    const timer = setTimeout(syncDate, msToMidnight + 1000)
+    document.addEventListener('visibilitychange', syncDate)
+    window.addEventListener('focus', syncDate)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', syncDate)
+      window.removeEventListener('focus', syncDate)
+    }
+  }, [today])
 
   useEffect(() => {
     async function loadUserProfile() {
@@ -61,17 +75,23 @@ export function NutritionProvider({ children }) {
   }, [user])
 
   useEffect(() => {
+    latestDateRef.current = today
+    // Ne jamais afficher les repas de la veille sous la nouvelle date
+    setMeals([])
+    setDailyNutrition(EMPTY_NUTRITION)
     if (user) {
       loadMeals()
     }
-  }, [user])
+  }, [user, today])
 
   const loadMeals = async () => {
     if (!user) return
+    const date = today
 
     try {
       setLoading(true)
-      const data = await getMealsByDate(user.id, today)
+      const data = await getMealsByDate(user.id, date)
+      if (date !== latestDateRef.current) return // réponse d'un jour déjà dépassé
       setMeals(data)
       const nutrition = calculateDailyNutrition(data)
       setDailyNutrition(nutrition)
@@ -89,7 +109,7 @@ export function NutritionProvider({ children }) {
     } catch (error) {
       console.error('Erreur chargement repas:', error)
     } finally {
-      setLoading(false)
+      if (date === latestDateRef.current) setLoading(false)
     }
   }
 
@@ -131,6 +151,7 @@ export function NutritionProvider({ children }) {
     carbsGoal: nutritionGoals.carbsGoal,
     fatsGoal: nutritionGoals.fatsGoal,
     lastUpdate,
+    today,
     refreshNutrition,
     updateNutritionGoals,  // ✅ Ajout de la nouvelle fonction
     calculateProgress,
