@@ -33,6 +33,7 @@ function Privacy() {
       
       if (user) {
         // Supprimer les données dans l'ordre (à cause des foreign keys)
+        await supabase.from('workout_sessions').delete().eq('user_id', user.id) // séries supprimées en cascade
         await supabase.from('exercise_sets').delete().eq('user_id', user.id)
         await supabase.from('day_exercises').delete().eq('user_id', user.id)
         await supabase.from('program_days').delete().eq('user_id', user.id)

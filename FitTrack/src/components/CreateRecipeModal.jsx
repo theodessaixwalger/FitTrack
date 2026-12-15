@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X, Plus, Minus, MagnifyingGlass, Trash, ChefHat, PencilSimple, ArrowLeft, ArrowRight, Check } from '@phosphor-icons/react'
 import { searchFoods } from '../services/foodService'
 import { createRecipe, updateRecipe, clearRecipeIngredients, addIngredientToRecipe, calculateRecipeNutrition } from '../services/recipeService'
+import { parseQuantity, scaleFoodNutrition } from '../utils/nutritionMath'
 import { useAuth } from '../context/AuthContext'
 
 function CreateRecipeModal({ isOpen, onClose, onCreated, recipe = null }) {
@@ -86,6 +87,9 @@ function CreateRecipeModal({ isOpen, onClose, onCreated, recipe = null }) {
         setError('')
         if (!name.trim()) { setError('Donnez un nom à votre recette'); return }
         if (ingredients.length === 0) { setError('Ajoutez au moins un ingrédient'); return }
+        // Validé avant toute écriture : sinon la recette serait enregistrée sans certains ingrédients
+        const invalid = ingredients.find(i => parseQuantity(i.quantity) === null)
+        if (invalid) { setError(`Quantité invalide pour « ${invalid.food.name} » : indiquez un nombre supérieur à zéro`); return }
 
         setSaving(true)
         try {
@@ -240,7 +244,7 @@ function CreateRecipeModal({ isOpen, onClose, onCreated, recipe = null }) {
                                                 <div className="ingredient-info">
                                                     <div className="ingredient-name">{food.name}</div>
                                                     <div className="ingredient-kcal">
-                                                        {Math.round(food.calories * (parseFloat(quantity) || 0) / food.serving_size)}
+                                                        {(() => { const n = scaleFoodNutrition(food, quantity); return n ? Math.round(n.calories) : '?' })()}
                                                         <span>kcal</span>
                                                     </div>
                                                 </div>
@@ -248,7 +252,9 @@ function CreateRecipeModal({ isOpen, onClose, onCreated, recipe = null }) {
                                                     <input
                                                         type="number"
                                                         value={quantity}
-                                                        min="1"
+                                                        min="0"
+                                                        step="any"
+                                                        inputMode="decimal"
                                                         onChange={(e) => handleQuantityChange(food.id, e.target.value)}
                                                         className="qty-input"
                                                         aria-label={`Quantité de ${food.name}`}

@@ -1,5 +1,5 @@
 import { supabase } from '../config/supabase'
-import { logActivity } from './streakService'
+import { getCompletedSessions, getExercisePerformances, getStrengthSeries } from './workoutSessionService'
 
 // Programmes
 export async function getActiveProgram(userId) {
@@ -122,18 +122,8 @@ export async function addExercise(dayId, exerciseName, setsData = null, reps = n
   if (isNewFormat && setsData.length > 0) {
     await addExerciseSets(exercise.id, setsData)
   }
-  
-  // Logger l'activité pour le streak
-  try {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (user) {
-      await logActivity(user.id, true, false) // has_workout = true
-    }
-  } catch (error) {
-    console.error('Error logging activity for streak:', error)
-    // Ne pas bloquer si le logging échoue
-  }
-  
+
+  // Planifier n'est pas s'entraîner : ni historique ni streak ici (voir completeSession)
   return exercise
 }
 
@@ -156,85 +146,51 @@ export async function updateExerciseWeight(exerciseId, weight, weightUnit = 'kg'
 }
 
 // ========== HISTORIQUE DES POIDS ==========
+// exercise_history est un ancien historique, conservé en lecture seule : ses lignes
+// ont pu être créées à l'ajout d'un exercice au programme, leur origine n'est pas vérifiable.
+// Les performances réelles vivent dans les séances terminées (workoutSessionService).
 
-// Ajouter une entrée dans l'historique
-export async function addExerciseHistory(userId, exerciseName, weight, weightUnit, sets, reps, notes = null) {
-  const { data } = await supabase
-    .from('exercise_history')
-    .insert({
-      user_id: userId,
-      exercise_name: exerciseName,
-      weight,
-      weight_unit: weightUnit,
-      sets,
-      reps,
-      notes
-    })
-    .select()
-    .single()
-  return data
-}
-
-// Récupérer l'historique d'un exercice
+// Récupérer l'ancien historique d'un exercice
 export async function getExerciseHistory(userId, exerciseName, limit = 10) {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('exercise_history')
     .select('*')
     .eq('user_id', userId)
     .eq('exercise_name', exerciseName)
     .order('performed_at', { ascending: false })
     .limit(limit)
+  if (error) throw error
   return data || []
 }
 
-// Récupérer le dernier poids utilisé pour un exercice
-export async function getLastWeight(userId, exerciseName) {
-  const { data } = await supabase
-    .from('exercise_history')
-    .select('weight, weight_unit')
-    .eq('user_id', userId)
-    .eq('exercise_name', exerciseName)
-    .order('performed_at', { ascending: false })
-    .limit(1)
-    .single()
-  return data
-}
+const formatShortDate = (iso) =>
+  new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
 
-// Suggérer une augmentation de poids intelligente
-export async function suggestWeightIncrease(userId, exerciseName) {
-  const history = await getExerciseHistory(userId, exerciseName, 10)
-  
-  if (history.length < 3) {
-    return null // Pas assez de données
+// Recommandation de charge à partir d'une série issue de getStrengthSeries (séances terminées,
+// une seule unité). Algorithme d'origine conservé : réussite = au moins 3 séries et 10 reps
+// minimum, sur les 5 dernières séances ; tendance = 3 plus récentes vs suivantes.
+export function suggestFromStrengthSeries({ unit, sessions, excludedSessions = 0 }) {
+  if (sessions.length < 3) {
+    return null // Pas assez de séances terminées
   }
 
-  const lastWeight = parseFloat(history[0].weight)
-  const lastUnit = history[0].weight_unit
-  
-  // Analyser les 5 dernières séances
-  const recentSessions = history.slice(0, Math.min(5, history.length))
-  
-  // Calculer le taux de réussite (3+ séries ET 10+ reps)
-  const successfulSessions = recentSessions.filter(h => {
-    const sets = parseInt(h.sets)
-    const reps = h.reps.toString()
-    const minReps = parseInt(reps.split('-')[0]) || parseInt(reps)
-    return sets >= 3 && minReps >= 10
-  })
-  
+  const recentSessions = sessions.slice(0, 5)
+  const lastWeight = recentSessions[0].topWeight
+  const lastUnit = unit
+
+  const successfulSessions = recentSessions.filter(s =>
+    s.sets.length >= 3 && Math.min(...s.sets.map(set => Number(set.reps))) >= 10
+  )
   const successRate = (successfulSessions.length / recentSessions.length) * 100
-  
-  // Calculer la tendance de poids
-  const weights = recentSessions.map(h => parseFloat(h.weight))
+
+  const weights = recentSessions.map(s => s.topWeight)
   const avgRecent = weights.slice(0, 3).reduce((a, b) => a + b, 0) / Math.min(3, weights.length)
   const avgPrevious = weights.slice(3, 6).reduce((a, b) => a + b, 0) / Math.max(1, weights.slice(3, 6).length)
   const trend = avgPrevious > 0 ? ((avgRecent - avgPrevious) / avgPrevious) * 100 : 0
-  
-  // Logique de suggestion intelligente
+
   let suggestion = null
-  
+
   if (successRate >= 80 && trend >= -5) {
-    // Excellent : 80%+ de réussite et tendance stable/positive
     suggestion = {
       weight: lastWeight + 2.5,
       unit: lastUnit,
@@ -244,7 +200,6 @@ export async function suggestWeightIncrease(userId, exerciseName) {
       color: 'var(--success)'
     }
   } else if (successRate >= 60 && trend >= 0) {
-    // Bon : 60%+ de réussite et tendance positive
     suggestion = {
       weight: lastWeight + 1.25,
       unit: lastUnit,
@@ -254,7 +209,6 @@ export async function suggestWeightIncrease(userId, exerciseName) {
       color: 'var(--primary)'
     }
   } else if (successRate >= 40) {
-    // Moyen : maintenir le poids actuel
     suggestion = {
       weight: lastWeight,
       unit: lastUnit,
@@ -264,7 +218,6 @@ export async function suggestWeightIncrease(userId, exerciseName) {
       color: 'var(--warning)'
     }
   } else {
-    // Difficile : réduire légèrement
     suggestion = {
       weight: Math.max(lastWeight - 2.5, 0),
       unit: lastUnit,
@@ -274,13 +227,27 @@ export async function suggestWeightIncrease(userId, exerciseName) {
       color: 'var(--info)'
     }
   }
-  
+
+  const n = recentSessions.length
+  const basis =
+    `Basé sur ${n} séances terminées (${formatShortDate(recentSessions[n - 1].completedAt)} → ${formatShortDate(recentSessions[0].completedAt)}) : ` +
+    `${successfulSessions.length} sur ${n} avec au moins 3 séries de 10 répétitions ou plus, ` +
+    `charge max de la dernière séance ${lastWeight} ${lastUnit}.` +
+    (excludedSessions > 0 ? ` ${excludedSessions} séance(s) dans une autre unité non prise(s) en compte.` : '')
+
   return {
     ...suggestion,
+    basis,
     successRate,
     trend,
-    sessionsAnalyzed: recentSessions.length
+    sessionsAnalyzed: n
   }
+}
+
+// Suggérer une charge à partir des séances terminées uniquement
+export async function suggestWeightIncrease(userId, exerciseName) {
+  const sessions = await getCompletedSessions(userId)
+  return suggestFromStrengthSeries(getStrengthSeries(getExercisePerformances(sessions, exerciseName)))
 }
 
 // Supprimer un jour

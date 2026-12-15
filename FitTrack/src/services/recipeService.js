@@ -1,4 +1,5 @@
 import { supabase } from '../config/supabase'
+import { NUTRIENT_KEYS, NutritionError, cleanNumber, parseQuantity, scaleFoodNutrition, sumNutrition } from '../utils/nutritionMath'
 
 // Récupérer toutes les recettes de l'utilisateur
 export const getRecipes = async (userId) => {
@@ -55,9 +56,11 @@ export const clearRecipeIngredients = async (recipeId) => {
 
 // Ajouter un ingrédient à une recette
 export const addIngredientToRecipe = async (recipeId, foodId, quantity) => {
+  const qty = parseQuantity(quantity)
+  if (qty === null) throw new NutritionError('INVALID_QUANTITY', "La quantité d'un ingrédient doit être un nombre supérieur à zéro.")
   const { data, error } = await supabase
     .from('recipe_ingredients')
-    .insert([{ recipe_id: recipeId, food_id: foodId, quantity }])
+    .insert([{ recipe_id: recipeId, food_id: foodId, quantity: qty }])
     .select(`*, foods (*)`)
     .single()
 
@@ -85,43 +88,36 @@ export const deleteRecipe = async (recipeId) => {
   if (error) throw error
 }
 
-// Calculer les macros totales d'une recette (pour 1 portion)
+// Valeurs de la recette entière ; un ingrédient inexploitable est signalé, pas compté comme 0
+export const calculateRecipeTotals = (recipe) =>
+  sumNutrition((recipe?.recipe_ingredients || []).map((ing) => scaleFoodNutrition(ing.foods, ing.quantity)))
+
+// Valeurs pour `servings` portions d'une recette de `recipe.servings` portions (facteur appliqué une seule fois).
+// null si la recette ou le nombre de portions est inexploitable.
 export const calculateRecipeNutrition = (recipe, servings = 1) => {
-  if (!recipe?.recipe_ingredients) return { calories: 0, proteins: 0, carbs: 0, fats: 0 }
-
-  const totals = recipe.recipe_ingredients.reduce((acc, ingredient) => {
-    const food = ingredient.foods
-    const ratio = ingredient.quantity / food.serving_size
-    return {
-      calories: acc.calories + food.calories * ratio,
-      proteins: acc.proteins + food.proteins * ratio,
-      carbs: acc.carbs + food.carbs * ratio,
-      fats: acc.fats + food.fats * ratio,
-    }
-  }, { calories: 0, proteins: 0, carbs: 0, fats: 0 })
-
-  // Diviser par le nombre de portions
-  const portions = recipe.servings || 1
-  return {
-    calories: totals.calories / portions * servings,
-    proteins: totals.proteins / portions * servings,
-    carbs: totals.carbs / portions * servings,
-    fats: totals.fats / portions * servings,
-  }
+  const eaten = parseQuantity(servings)
+  if (!recipe || eaten === null) return null
+  const portions = parseQuantity(recipe.servings) ?? 1
+  const totals = calculateRecipeTotals(recipe)
+  const out = { unknownItems: totals.unknownItems }
+  for (const key of NUTRIENT_KEYS) out[key] = (totals[key] * eaten) / portions
+  return out
 }
 
-// Ajouter tous les aliments d'une recette à un repas
+// Ajouter tous les aliments d'une recette à un repas (une ligne meal_foods par ingrédient)
 export const addRecipeToMeal = async (mealId, recipe, servings = 1) => {
   if (!recipe?.recipe_ingredients?.length) return
 
-  const portions = recipe.servings || 1
-  const ratio = servings / portions
+  const eaten = parseQuantity(servings)
+  if (eaten === null) throw new NutritionError('INVALID_QUANTITY', 'Le nombre de portions doit être un nombre supérieur à zéro.')
+  const portions = parseQuantity(recipe.servings) ?? 1
 
-  const inserts = recipe.recipe_ingredients.map((ingredient) => ({
-    meal_id: mealId,
-    food_id: ingredient.food_id,
-    quantity: Math.round(ingredient.quantity * ratio),
-  }))
+  // Pas d'arrondi : 0,5 œuf × 0,5 portion doit rester 0,25 œuf
+  const inserts = recipe.recipe_ingredients.map((ingredient) => {
+    const quantity = parseQuantity(ingredient.quantity)
+    if (quantity === null) throw new NutritionError('INVALID_QUANTITY', `Quantité invalide pour « ${ingredient.foods?.name ?? 'un ingrédient'} ».`)
+    return { meal_id: mealId, food_id: ingredient.food_id, quantity: cleanNumber((quantity * eaten) / portions) }
+  })
 
   const { error } = await supabase
     .from('meal_foods')

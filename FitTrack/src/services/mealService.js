@@ -1,5 +1,7 @@
 import { supabase } from '../config/supabase'
 import { getLocalDateKey } from '../utils/dateUtils'
+import { NutritionError, parseQuantity, scaleFoodNutrition, sumNutrition } from '../utils/nutritionMath'
+import { calculateRecipeNutrition } from './recipeService'
 
 // Récupérer les repas d'un jour spécifique
 export const getMealsByDate = async (userId, date) => {
@@ -46,14 +48,21 @@ export const createMeal = async (userId, mealType, date = getLocalDateKey()) => 
   return data
 }
 
-// Ajouter un aliment à un repas
-export const addFoodToMeal = async (mealId, foodId, quantity = 1) => {
+// Quantité consommée, dans l'unité de référence de l'aliment (serving_unit)
+const requireQuantity = (quantity, label = 'La quantité') => {
+  const qty = parseQuantity(quantity)
+  if (qty === null) throw new NutritionError('INVALID_QUANTITY', `${label} doit être un nombre supérieur à zéro.`)
+  return qty
+}
+
+// Ajouter un aliment à un repas ; `quantity` est dans l'unité de référence de l'aliment
+export const addFoodToMeal = async (mealId, foodId, quantity) => {
   const { data, error } = await supabase
     .from('meal_foods')
     .insert([{
       meal_id: mealId,
       food_id: foodId,
-      quantity: quantity
+      quantity: requireQuantity(quantity)
     }])
     .select()
     .single()
@@ -76,7 +85,7 @@ export const removeFoodFromMeal = async (mealFoodId) => {
 export const addRecipeEntryToMeal = async (mealId, recipeId, servings = 1) => {
   const { data, error } = await supabase
     .from('meal_recipes')
-    .insert([{ meal_id: mealId, recipe_id: recipeId, servings }])
+    .insert([{ meal_id: mealId, recipe_id: recipeId, servings: requireQuantity(servings, 'Le nombre de portions') }])
     .select(`
       *,
       recipes (
@@ -104,7 +113,7 @@ export const removeRecipeFromMeal = async (mealRecipeId) => {
 export const updateMealFoodQuantity = async (mealFoodId, quantity) => {
   const { data, error } = await supabase
     .from('meal_foods')
-    .update({ quantity })
+    .update({ quantity: requireQuantity(quantity) })
     .eq('id', mealFoodId)
     .select()
     .single()
@@ -123,58 +132,13 @@ export const deleteMeal = async (mealId) => {
   if (error) throw error
 }
 
-// Calculer les totaux nutritionnels d'un repas (aliments + recettes)
-export const calculateMealNutrition = (meal) => {
-  const base = { calories: 0, proteins: 0, carbs: 0, fats: 0 }
+// Calculer les totaux nutritionnels d'un repas (aliments + recettes), sans arrondi.
+// Un aliment ou une recette inexploitable n'est pas compté comme 0 : il est signalé dans unknownItems.
+export const calculateMealNutrition = (meal) =>
+  sumNutrition([
+    ...(meal?.meal_foods || []).map((mealFood) => scaleFoodNutrition(mealFood.foods, mealFood.quantity)),
+    ...(meal?.meal_recipes || []).map((mealRecipe) => calculateRecipeNutrition(mealRecipe.recipes, mealRecipe.servings))
+  ])
 
-  const fromFoods = (meal?.meal_foods || []).reduce((totals, mealFood) => {
-    const food = mealFood.foods
-    const ratio = mealFood.quantity / food.serving_size
-    return {
-      calories: totals.calories + food.calories * ratio,
-      proteins: totals.proteins + food.proteins * ratio,
-      carbs: totals.carbs + food.carbs * ratio,
-      fats: totals.fats + food.fats * ratio
-    }
-  }, base)
-
-  const fromRecipes = (meal?.meal_recipes || []).reduce((totals, mealRecipe) => {
-    const recipe = mealRecipe.recipes
-    const servings = mealRecipe.servings || 1
-    const portions = recipe.servings || 1
-    const ratio = servings / portions
-
-    const recipeTotal = (recipe?.recipe_ingredients || []).reduce((acc, ing) => {
-      const food = ing.foods
-      const r = ing.quantity / food.serving_size
-      return {
-        calories: acc.calories + food.calories * r,
-        proteins: acc.proteins + food.proteins * r,
-        carbs: acc.carbs + food.carbs * r,
-        fats: acc.fats + food.fats * r
-      }
-    }, { calories: 0, proteins: 0, carbs: 0, fats: 0 })
-
-    return {
-      calories: totals.calories + recipeTotal.calories * ratio,
-      proteins: totals.proteins + recipeTotal.proteins * ratio,
-      carbs: totals.carbs + recipeTotal.carbs * ratio,
-      fats: totals.fats + recipeTotal.fats * ratio
-    }
-  }, fromFoods)
-
-  return fromRecipes
-}
-
-// Calculer les totaux nutritionnels de la journée
-export const calculateDailyNutrition = (meals) => {
-  return meals.reduce((totals, meal) => {
-    const mealNutrition = calculateMealNutrition(meal)
-    return {
-      calories: totals.calories + mealNutrition.calories,
-      proteins: totals.proteins + mealNutrition.proteins,
-      carbs: totals.carbs + mealNutrition.carbs,
-      fats: totals.fats + mealNutrition.fats
-    }
-  }, { calories: 0, proteins: 0, carbs: 0, fats: 0 })
-}
+// Calculer les totaux nutritionnels de la journée (somme des valeurs non arrondies)
+export const calculateDailyNutrition = (meals) => sumNutrition((meals || []).map(calculateMealNutrition))

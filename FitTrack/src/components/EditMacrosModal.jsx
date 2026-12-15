@@ -1,33 +1,12 @@
 // src/components/EditMacrosModal.jsx
 import { useState, useEffect, useRef } from 'react'
 import { X, Fire } from '@phosphor-icons/react'
-
-// kcal par gramme
-const KCAL_PER_G = { proteinGoal: 4, carbsGoal: 4, fatsGoal: 9 }
-// Répartition par défaut (en % des calories) si aucune macro n'est définie
-const DEFAULT_SPLIT = { proteinGoal: 0.3, carbsGoal: 0.4, fatsGoal: 0.3 }
-
-const caloriesFromMacros = (g) =>
-  Math.round(
-    (g.proteinGoal || 0) * KCAL_PER_G.proteinGoal +
-    (g.carbsGoal || 0) * KCAL_PER_G.carbsGoal +
-    (g.fatsGoal || 0) * KCAL_PER_G.fatsGoal
-  )
-
-// Part de chaque macro dans le total calorique
-const computeSplit = (g) => {
-  const total = caloriesFromMacros(g)
-  if (total <= 0) return DEFAULT_SPLIT
-  return {
-    proteinGoal: ((g.proteinGoal || 0) * KCAL_PER_G.proteinGoal) / total,
-    carbsGoal: ((g.carbsGoal || 0) * KCAL_PER_G.carbsGoal) / total,
-    fatsGoal: ((g.fatsGoal || 0) * KCAL_PER_G.fatsGoal) / total
-  }
-}
+import { applyGoalChange, computeSplit } from '../utils/nutritionGoals'
 
 function EditMacrosModal({ isOpen, onClose, currentGoals, onSave }) {
   const [goals, setGoals] = useState(currentGoals)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   // Répartition mémorisée : on ne la recalcule pas pendant la saisie des calories,
   // sinon les arrondis sur les valeurs intermédiaires (ex. "2", "25"...) la détruiraient
   const splitRef = useRef(computeSplit(currentGoals))
@@ -42,26 +21,10 @@ function EditMacrosModal({ isOpen, onClose, currentGoals, onSave }) {
   }, [calorieGoal, proteinGoal, carbsGoal, fatsGoal, isOpen])
 
   const handleChange = (field, value) => {
-    const numValue = Math.max(0, parseInt(value) || 0)
-
-    if (field === 'calorieGoal') {
-      // Calories modifiées → on répartit sur les macros selon la répartition actuelle
-      const split = splitRef.current
-      setGoals(prev => ({
-        ...prev,
-        calorieGoal: numValue,
-        proteinGoal: Math.round((numValue * split.proteinGoal) / KCAL_PER_G.proteinGoal),
-        carbsGoal: Math.round((numValue * split.carbsGoal) / KCAL_PER_G.carbsGoal),
-        fatsGoal: Math.round((numValue * split.fatsGoal) / KCAL_PER_G.fatsGoal)
-      }))
-      return
-    }
-
-    // Macro modifiée → on recalcule les calories et la nouvelle répartition
+    // Calories modifiées → répartition mémorisée ; macro modifiée → calories et répartition recalculées
     setGoals(prev => {
-      const next = { ...prev, [field]: numValue }
-      next.calorieGoal = caloriesFromMacros(next)
-      splitRef.current = computeSplit(next)
+      const { goals: next, split } = applyGoalChange(prev, field, value, splitRef.current)
+      splitRef.current = split
       return next
     })
   }
@@ -69,11 +32,14 @@ function EditMacrosModal({ isOpen, onClose, currentGoals, onSave }) {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setSaving(true)
+    setSaveError('')
     try {
       await onSave(goals)
       onClose()
     } catch (error) {
       console.error('Erreur sauvegarde:', error)
+      // Les objectifs affichés ne changent qu'après une sauvegarde réussie
+      setSaveError("Impossible d'enregistrer les objectifs. Vérifie ta connexion puis réessaie.")
     } finally {
       setSaving(false)
     }
@@ -307,6 +273,12 @@ function EditMacrosModal({ isOpen, onClose, currentGoals, onSave }) {
               />
             </div>
           </div>
+
+          {saveError && (
+            <div role="alert" style={{ marginTop: '16px', color: 'var(--danger)', fontSize: '13px', fontWeight: 600 }}>
+              {saveError}
+            </div>
+          )}
 
           {/* Buttons */}
           <div style={{

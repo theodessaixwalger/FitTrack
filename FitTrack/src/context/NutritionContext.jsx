@@ -5,6 +5,7 @@ import { getUserProfile, updateUserProfile } from '../services/profileService'
 import { logActivity } from '../services/streakService'
 import { useAuth } from './AuthContext'
 import { getLocalDateKey } from '../utils/dateUtils'
+import { DEFAULT_GOALS, goalsFromProfile, goalsToProfile, progressPct } from '../utils/nutritionGoals'
 
 const NutritionContext = createContext()
 
@@ -24,12 +25,7 @@ export function NutritionProvider({ children }) {
   const [meals, setMeals] = useState([])
   const [dailyNutrition, setDailyNutrition] = useState(EMPTY_NUTRITION)
 
-  const [nutritionGoals, setNutritionGoals] = useState({
-    calorieGoal: 2700,
-    proteinGoal: 120,
-    carbsGoal: 400,
-    fatsGoal: 70
-  })
+  const [nutritionGoals, setNutritionGoals] = useState(DEFAULT_GOALS)
 
   const [loading, setLoading] = useState(true)
   const [lastUpdate, setLastUpdate] = useState(Date.now())
@@ -58,12 +54,7 @@ export function NutritionProvider({ children }) {
         try {
           const profile = await getUserProfile()
           if (profile) {
-            setNutritionGoals({
-              calorieGoal: profile.daily_calorie_goal || 2700,
-              proteinGoal: profile.daily_protein_goal || 120,
-              carbsGoal: profile.daily_carbs_goal || 400,
-              fatsGoal: profile.daily_fats_goal || 70
-            })
+            setNutritionGoals(goalsFromProfile(profile))
           }
         } catch (error) {
           console.error('Erreur chargement profil:', error)
@@ -120,12 +111,7 @@ export function NutritionProvider({ children }) {
   // ✅ Nouvelle fonction pour mettre à jour les objectifs
   const updateNutritionGoals = async (newGoals) => {
     try {
-      await updateUserProfile({
-        daily_calorie_goal: newGoals.calorieGoal,
-        daily_protein_goal: newGoals.proteinGoal,
-        daily_carbs_goal: newGoals.carbsGoal,
-        daily_fats_goal: newGoals.fatsGoal
-      })
+      await updateUserProfile(goalsToProfile(newGoals))
       
       setNutritionGoals(newGoals)
     } catch (error) {
@@ -135,7 +121,7 @@ export function NutritionProvider({ children }) {
   }
 
   const calculateProgress = () => {
-    return Math.min((dailyNutrition.calories / nutritionGoals.calorieGoal) * 100, 100)
+    return progressPct(dailyNutrition.calories, nutritionGoals.calorieGoal)
   }
 
   const getRemainingCalories = () => {

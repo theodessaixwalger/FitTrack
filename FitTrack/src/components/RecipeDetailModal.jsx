@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X, Trash, CookingPot, PencilSimple, Minus, Plus, SunHorizon, Sun, MoonStars, Cookie } from '@phosphor-icons/react'
 import { calculateRecipeNutrition } from '../services/recipeService'
+import { formatQuantity, scaleFoodNutrition } from '../utils/nutritionMath'
 
 function RecipeDetailModal({ recipe, isOpen, onClose, onDelete, onAddToMeal, onEdit }) {
     const [servings, setServings] = useState(1)
@@ -19,6 +20,7 @@ function RecipeDetailModal({ recipe, isOpen, onClose, onDelete, onAddToMeal, onE
             onClose()
         } catch (err) {
             console.error('Erreur ajout recette:', err)
+            alert(err?.code === 'INVALID_QUANTITY' ? err.message : "Impossible d'ajouter la recette. Réessaie dans un instant.")
         } finally {
             setAdding(null)
         }
@@ -122,10 +124,10 @@ function RecipeDetailModal({ recipe, isOpen, onClose, onDelete, onAddToMeal, onE
                                     </div>
                                     <div className="ingredient-side">
                                         <div className="ingredient-qty">
-                                            {ingredient.quantity}{ingredient.foods.serving_unit}
+                                            {formatQuantity(ingredient.quantity, ingredient.foods.serving_unit)}
                                         </div>
                                         <div className="ingredient-kcal">
-                                            {Math.round(ingredient.foods.calories * ingredient.quantity / ingredient.foods.serving_size)}
+                                            {(() => { const n = scaleFoodNutrition(ingredient.foods, ingredient.quantity); return n ? Math.round(n.calories) : '?' })()}
                                             <span>kcal</span>
                                         </div>
                                     </div>

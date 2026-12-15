@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Plus, Trash, PencilSimple, Calendar, TrendUp, ChartBar, CaretRight, CaretUp, CaretDown } from '@phosphor-icons/react';
+import { Plus, Trash, PencilSimple, Calendar, TrendUp, ChartBar, CaretRight, CaretUp, CaretDown, Play } from '@phosphor-icons/react';
 import { supabase } from "../config/supabase";
 import {
   getActiveProgram,
@@ -13,16 +13,20 @@ import {
   deleteDay,
   updateDay,
   getAllExercises,
-  addExerciseHistory,
   getExerciseSets,
   updateExerciseSets,
   sortDayExercises,
   reorderDayExercises
 } from "../services/exerciceService";
+import { getInProgressSession, startSession, abandonSession, getSessionErrorMessage } from "../services/workoutSessionService";
+import { clearSessionDrafts } from "../utils/sessionDrafts";
 import AddExerciseModal from "../components/AddExerciseModal";
 import EditExerciseModal from "../components/EditExerciseModal";
 import ExerciseHistoryModal from "../components/ExerciseHistoryModal";
 import Stopwatch from "../components/Stopwatch";
+import WorkoutSessionModal from "../components/WorkoutSessionModal";
+import WorkoutSessionHistory from "../components/WorkoutSessionHistory";
+import ActiveSessionBanner from "../components/ActiveSessionBanner";
 
 const DAYS = [
   "Lundi",
@@ -72,6 +76,14 @@ function Training() {
   const [editProgramName, setEditProgramName] = useState("");
   const [deletingProgram, setDeletingProgram] = useState(false);
 
+  // Séance réellement effectuée (distincte du programme prévu)
+  const [activeSession, setActiveSession] = useState(null);
+  const [showSession, setShowSession] = useState(false);
+  const [startingDayId, setStartingDayId] = useState(null);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [sessionLoadError, setSessionLoadError] = useState(null);
+  const [abandoningSession, setAbandoningSession] = useState(false);
+
   useEffect(() => {
     loadUser();
   }, []);
@@ -93,6 +105,16 @@ function Training() {
 
   async function loadData() {
     setLoading(true);
+    // Séance interrompue (rechargement, fermeture de l'app), cherchée indépendamment du programme
+    getInProgressSession(userId)
+      .then((session) => {
+        setActiveSession(session);
+        setSessionLoadError(null);
+      })
+      .catch((error) => {
+        console.error('Erreur chargement séance en cours:', error);
+        setSessionLoadError(error);
+      });
     const prog = await getActiveProgram(userId);
     setProgram(prog);
     if (prog) {
@@ -156,35 +178,50 @@ function Training() {
     loadData();
   }
 
-  async function handleAddExercise(exerciseId, setsArray, restSeconds, notes) {
+  async function handleAddExercise(exerciseId, setsArray) {
     // Récupérer le nom de l'exercice depuis la bibliothèque
     const exercises = await getAllExercises(userId);
     const exercise = exercises.find(ex => ex.id === exerciseId);
 
     if (exercise) {
-      // Ajouter l'exercice avec les sets individuels
+      // Ajouter l'exercice au programme : c'est une prévision, rien n'est écrit dans l'historique
       await addExercise(selectedDayId, exercise.name, setsArray);
-
-      // Enregistrer dans l'historique chaque set avec un poids
-      if (userId && setsArray.length > 0) {
-        for (const set of setsArray) {
-          if (set.weight && set.weight > 0) {
-            await addExerciseHistory(
-              userId,
-              exercise.name,
-              set.weight,
-              set.weight_unit,
-              1, // 1 série à la fois
-              set.reps,
-              notes
-            );
-          }
-        }
-      }
 
       setShowNewExercise(false);
       setSelectedDayId(null);
       loadData();
+    }
+  }
+
+  async function handleStartSession(day) {
+    setStartingDayId(day.id);
+    try {
+      const { session, resumed } = await startSession(userId, program, day);
+      if (resumed && session.program_day_id !== String(day.id)) {
+        alert(`Une séance est déjà en cours (${session.plan?.day_name || 'autre jour'}) : termine-la ou abandonne-la avant d'en démarrer une autre.`);
+      }
+      setActiveSession(session);
+      setShowSession(true);
+    } catch (error) {
+      console.error('Erreur démarrage séance:', error);
+      alert(getSessionErrorMessage(error));
+    } finally {
+      setStartingDayId(null);
+    }
+  }
+
+  async function handleAbandonActiveSession() {
+    if (!confirm('Abandonner la séance en cours ? Les séries saisies seront supprimées et rien ne sera ajouté à l’historique.')) return;
+    setAbandoningSession(true);
+    try {
+      await abandonSession(activeSession.id);
+      clearSessionDrafts(activeSession.id);
+      setActiveSession(null);
+    } catch (error) {
+      console.error('Erreur abandon séance:', error);
+      alert(getSessionErrorMessage(error));
+    } finally {
+      setAbandoningSession(false);
     }
   }
 
@@ -360,6 +397,17 @@ function Training() {
         {/* Exercices - Affichés seulement si le jour est déplié */}
         {expandedDay === day.id && (
           <>
+            {hasExercises && (
+              <button
+                className="btn"
+                onClick={() => handleStartSession(day)}
+                disabled={startingDayId === day.id}
+                style={{ width: "100%", marginBottom: "12px" }}
+              >
+                <Play weight="fill" size={18} />
+                {activeSession?.program_day_id === String(day.id) ? "Reprendre la séance" : "Démarrer la séance"}
+              </button>
+            )}
             {hasExercises ? (
               <div className="card">
                 <div className="card-body" style={{ padding: "0" }}>
@@ -621,6 +669,34 @@ function Training() {
     );
   }
 
+  // Séance en cours et historique : indépendants du programme (il peut avoir été supprimé)
+  const sessionBanner = (
+    <ActiveSessionBanner
+      session={showSession ? null : activeSession}
+      error={sessionLoadError}
+      busy={abandoningSession}
+      onResume={() => setShowSession(true)}
+      onAbandon={handleAbandonActiveSession}
+    />
+  );
+
+  const sessionModal = activeSession && showSession && (
+    <WorkoutSessionModal
+      session={activeSession}
+      onSessionChange={setActiveSession}
+      onClose={() => setShowSession(false)}
+      onCompleted={() => {
+        setActiveSession(null);
+        setShowSession(false);
+        setHistoryRefreshKey((k) => k + 1);
+      }}
+      onAbandoned={() => {
+        setActiveSession(null);
+        setShowSession(false);
+      }}
+    />
+  );
+
   if (!program) {
     return (
       <div className="page">
@@ -630,6 +706,7 @@ function Training() {
         </div>
 
         <div className="page-content">
+          {sessionBanner}
           <div
             style={{
               textAlign: "center",
@@ -664,6 +741,7 @@ function Training() {
               Créer un programme
             </button>
           </div>
+          <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} />
         </div>
 
         {/* Modal Nouveau Programme */}
@@ -701,6 +779,8 @@ function Training() {
             </div>
           </div>
         )}
+
+        {sessionModal}
       </div>
     );
   }
@@ -789,6 +869,9 @@ function Training() {
           </div>
         </div>
 
+        {/* Séance en cours (réduite) */}
+        {sessionBanner}
+
         {/* Bouton Ajouter un jour */}
         <div className="section">
           <button
@@ -830,7 +913,12 @@ function Training() {
             Ajoutez votre premier jour pour commencer
           </div>
         )}
+
+        <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} />
       </div>
+
+      {/* Séance en cours */}
+      {sessionModal}
 
       {/* Modal Nouveau Jour */}
       {showNewDay && (

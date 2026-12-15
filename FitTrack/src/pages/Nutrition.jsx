@@ -5,6 +5,7 @@ import AddFoodModal from '../components/AddFoodModal'
 import EditMacrosModal from '../components/EditMacrosModal'
 import { createMeal, addFoodToMeal, removeFoodFromMeal, addRecipeEntryToMeal, removeRecipeFromMeal } from '../services/mealService'
 import { calculateRecipeNutrition } from '../services/recipeService'
+import { NutritionError, formatQuantity, scaleFoodNutrition } from '../utils/nutritionMath'
 import { useNutrition } from '../context/NutritionContext'
 import { useAuth } from '../context/AuthContext'
 
@@ -73,13 +74,15 @@ function Nutrition() {
     return pendingMealsRef.current[key]
   }
 
-  const handleAddFood = async (food) => {
+  // `quantity` : quantité consommée, dans l'unité de référence de l'aliment (serving_unit)
+  const handleAddFood = async (food, quantity) => {
     try {
       const meal = await getOrCreateMeal(selectedMealType)
-      await addFoodToMeal(meal.id, food.id, food.serving_size)
+      await addFoodToMeal(meal.id, food.id, quantity)
       await refreshNutrition()
     } catch (error) {
       console.error('Erreur ajout aliment:', error)
+      alert(error instanceof NutritionError ? error.message : "Impossible d'ajouter l'aliment. Réessaie dans un instant.")
     }
   }
 
@@ -90,6 +93,7 @@ function Nutrition() {
       await refreshNutrition()
     } catch (error) {
       console.error('Erreur ajout recette:', error)
+      alert(error instanceof NutritionError ? error.message : "Impossible d'ajouter la recette. Réessaie dans un instant.")
     }
   }
 
@@ -161,7 +165,11 @@ function Nutrition() {
               {mealData.map((meal) => (
                 <>
                   {/* Aliments individuels */}
-                  {meal.meal_foods.map((mealFood) => (
+                  {meal.meal_foods.map((mealFood) => {
+                    // null : aliment ou quantité inexploitable, affiché "?" et exclu des totaux
+                    const n = scaleFoodNutrition(mealFood.foods, mealFood.quantity)
+                    const fmt = (v) => (n ? Math.round(v) : '?')
+                    return (
                     <div
                       key={`food-${mealFood.id}`}
                       className="meal-row"
@@ -169,16 +177,16 @@ function Nutrition() {
                     >
                       <div className="meal-row-main">
                         <div className="meal-row-head">
-                          <h3 className="meal-row-name">{mealFood.foods.name}</h3>
+                          <h3 className="meal-row-name">{mealFood.foods?.name ?? 'Aliment introuvable'}</h3>
                           <div className="meal-row-kcal">
-                            {Math.round((mealFood.foods.calories * mealFood.quantity) / mealFood.foods.serving_size)}
+                            {fmt(n?.calories)}
                             <span>kcal</span>
                           </div>
                         </div>
 
                         <div className="meal-row-meta">
-                          <span>{mealFood.quantity}{mealFood.foods.serving_unit}</span>
-                          {mealFood.foods.brand && (
+                          <span>{formatQuantity(mealFood.quantity, mealFood.foods?.serving_unit)}</span>
+                          {mealFood.foods?.brand && (
                             <>
                               <span style={{ opacity: 0.5 }}>•</span>
                               <span className="truncate">{mealFood.foods.brand}</span>
@@ -188,13 +196,13 @@ function Nutrition() {
 
                         <div className="macro-badges">
                           <span className="macro-badge badge-pro">
-                            P {Math.round((mealFood.foods.proteins * mealFood.quantity) / mealFood.foods.serving_size)}g
+                            P {fmt(n?.proteins)}g
                           </span>
                           <span className="macro-badge badge-car">
-                            G {Math.round((mealFood.foods.carbs * mealFood.quantity) / mealFood.foods.serving_size)}g
+                            G {fmt(n?.carbs)}g
                           </span>
                           <span className="macro-badge badge-fat">
-                            L {Math.round((mealFood.foods.fats * mealFood.quantity) / mealFood.foods.serving_size)}g
+                            L {fmt(n?.fats)}g
                           </span>
                         </div>
                       </div>
@@ -212,12 +220,16 @@ function Nutrition() {
                         )}
                       </button>
                     </div>
-                  ))}
+                    )
+                  })}
 
                   {/* Recettes */}
                   {(meal.meal_recipes || []).map((mealRecipe) => {
                     const recipe = mealRecipe.recipes
-                    const nutrition = calculateRecipeNutrition(recipe, mealRecipe.servings)
+                    const computed = calculateRecipeNutrition(recipe, mealRecipe.servings)
+                    // Recette inexploitable : "?" plutôt qu'un 0 présenté comme certain
+                    const nutrition = computed ?? { calories: NaN, proteins: NaN, carbs: NaN, fats: NaN }
+                    const fmt = (v) => (Number.isFinite(v) ? Math.round(v) : '?')
                     return (
                       <div
                         key={`recipe-${mealRecipe.id}`}
@@ -231,7 +243,7 @@ function Nutrition() {
                               <span className="truncate">{recipe.name}</span>
                             </h3>
                             <div className="meal-row-kcal">
-                              {Math.round(nutrition.calories)}
+                              {fmt(nutrition.calories)}
                               <span>kcal</span>
                             </div>
                           </div>
@@ -265,9 +277,9 @@ function Nutrition() {
                           </div>
 
                           <div className="macro-badges">
-                            <span className="macro-badge badge-pro">P {Math.round(nutrition.proteins)}g</span>
-                            <span className="macro-badge badge-car">G {Math.round(nutrition.carbs)}g</span>
-                            <span className="macro-badge badge-fat">L {Math.round(nutrition.fats)}g</span>
+                            <span className="macro-badge badge-pro">P {fmt(nutrition.proteins)}g</span>
+                            <span className="macro-badge badge-car">G {fmt(nutrition.carbs)}g</span>
+                            <span className="macro-badge badge-fat">L {fmt(nutrition.fats)}g</span>
                           </div>
                         </div>
 
@@ -379,6 +391,12 @@ function Nutrition() {
               <div className="unit">/ {calorieGoal.toLocaleString()} kcal</div>
             </div>
           </div>
+
+          {dailyNutrition.unknownItems > 0 && (
+            <div role="alert" className="hero-note" style={{ color: 'var(--warning)' }}>
+              {dailyNutrition.unknownItems} élément{dailyNutrition.unknownItems > 1 ? 's' : ''} sans valeurs nutritionnelles fiables : non compté{dailyNutrition.unknownItems > 1 ? 's' : ''} dans les totaux.
+            </div>
+          )}
 
           <div className={`hero-note ${getRemainingCalories() > 0 ? '' : 'is-done'}`}>
             {getRemainingCalories() > 0

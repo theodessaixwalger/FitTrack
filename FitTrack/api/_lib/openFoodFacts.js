@@ -8,6 +8,8 @@ const OFF_FIELDS = [
   'brands',
   'nutriments',
   'serving_quantity',
+  'serving_quantity_unit',
+  'product_quantity_unit',
   'image_front_small_url',
   'nutriscore_grade',
   'nova_group',
@@ -81,7 +83,16 @@ const firstBrand = (brands) => {
   return firstText(...list)
 }
 
-// Convertit un produit OFF en ligne de la table `foods` (valeurs pour 100 g).
+// Les champs `*_100g` d'OFF valent pour 100 g OU 100 ml selon le produit : l'unité du
+// conditionnement (product_quantity_unit, à défaut serving_quantity_unit) dit laquelle.
+// shortcut: sans aucune de ces infos on garde 'g' (comportement historique), au risque de
+// libeller une boisson en g ; les valeurs restent exactes pour 100 de la quantité saisie.
+const referenceUnit = (product) => {
+  const unit = String(product?.product_quantity_unit || product?.serving_quantity_unit || '').toLowerCase()
+  return unit === 'ml' ? 'ml' : 'g'
+}
+
+// Convertit un produit OFF en ligne de la table `foods` (valeurs pour 100 g ou 100 ml).
 // Si le nom ou une des 4 macros principales manque, le produit est inexploitable
 // tel quel : on renvoie de quoi pré-remplir le formulaire de création.
 export function mapOffProduct(product, code) {
@@ -113,7 +124,10 @@ export function mapOffProduct(product, code) {
   const fiber = toNumber(n.fiber_100g)
   const grade = String(product.nutriscore_grade ?? '').toLowerCase()
   const nova = Number(product.nova_group)
-  const servingQuantity = toNumber(product.serving_quantity)
+  const unit = referenceUnit(product)
+  // Portion de l'emballage proposée par défaut seulement si elle est dans l'unité de référence
+  const servingUnit = String(product.serving_quantity_unit || '').toLowerCase()
+  const servingQuantity = !servingUnit || servingUnit === unit ? toNumber(product.serving_quantity) : null
   const image = product.image_front_small_url
 
   return {
@@ -124,7 +138,7 @@ export function mapOffProduct(product, code) {
       brand: brand ?? '',
       category: 'other',
       serving_size: 100,
-      serving_unit: 'g',
+      serving_unit: unit,
       calories: round(calories, 1),
       proteins: round(proteins, 2),
       carbs: round(carbs, 2),

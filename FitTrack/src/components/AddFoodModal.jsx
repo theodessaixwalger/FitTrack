@@ -4,6 +4,7 @@ import { X, Plus, MagnifyingGlass, CookingPot, ForkKnife, Barcode, WarningCircle
 import { searchFoods, addFood, getFoodByBarcode, findFoodByBarcode, getFoodPortions, addFoodPortion, deleteFoodPortion } from '../services/foodService'
 import { getRecipes, calculateRecipeNutrition } from '../services/recipeService'
 import { normalizeBarcode } from '../utils/barcode'
+import { cleanNumber, formatQuantity, getQuantityStep, getQuickQuantities, parseQuantity, scaleFoodNutrition, toFiniteNumber } from '../utils/nutritionMath'
 import ProductDetails, { OffAttribution } from './ProductDetails'
 
 // Chargé à la demande : la lib de scan et son décodeur WebAssembly pèsent lourd
@@ -19,11 +20,15 @@ const defaultNewFood = {
   category: 'other',
   serving_size: 100,
   serving_unit: 'g',
-  calories: 0,
-  proteins: 0,
-  carbs: 0,
-  fats: 0
+  // Vides et non 0 : une valeur nutritionnelle doit être saisie, jamais supposée
+  calories: '',
+  proteins: '',
+  carbs: '',
+  fats: ''
 }
+
+// Libellé court de l'unité d'un aliment, à côté d'un champ de saisie
+const unitLabel = (unit) => (unit === 'unit' ? 'unité(s)' : unit)
 
 const loadDraft = () => {
   try {
@@ -161,8 +166,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   }, [selectedFoodId])
 
   const handleSavePortion = async () => {
-    const qty = parseFloat(portionQuantity)
-    if (!portionName.trim() || !qty || qty <= 0) return
+    const qty = parseQuantity(portionQuantity)
+    if (!portionName.trim() || qty === null) return
     setSavingPortion(true)
     setPortionError('')
     try {
@@ -179,8 +184,9 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
     }
   }
 
+  // Quantité réelle = portion × nombre, dans l'unité de l'aliment (sans arrondi au dixième)
   const portionTotal = (portion, count) =>
-    String(Math.round(Number(portion.quantity) * (parseFloat(count) || 0) * 10) / 10)
+    String(cleanNumber(Number(portion.quantity) * (parseFloat(count) || 0)))
 
   const selectPortion = (portion) => {
     setSelectedPortionId(portion.id)
@@ -213,8 +219,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   const handleSelectFood = (food) => {
     applyFirstPortionRef.current = true
     setSelectedFood(food)
-    // quantité par défaut = portion de l'emballage (produits scannés), sinon portion de référence
-    setQuantity(String(food.serving_quantity || food.serving_size))
+    // quantité par défaut = portion de l'emballage (produits scannés), sinon quantité de référence
+    setQuantity(String(parseQuantity(food.serving_quantity) ?? parseQuantity(food.serving_size) ?? ''))
   }
 
   const closeModal = () => {
@@ -242,10 +248,11 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
       ...defaultNewFood,
       name: partial.name ?? '',
       brand: partial.brand ?? '',
-      calories: partial.calories ?? 0,
-      proteins: partial.proteins ?? 0,
-      carbs: partial.carbs ?? 0,
-      fats: partial.fats ?? 0,
+      // Valeur absente sur Open Food Facts : champ vide à compléter, pas un 0 inventé
+      calories: partial.calories ?? '',
+      proteins: partial.proteins ?? '',
+      carbs: partial.carbs ?? '',
+      fats: partial.fats ?? '',
       barcode: code,
     })
     setCreateError('')
@@ -266,9 +273,10 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   }
 
   const handleConfirmFood = () => {
-    const qty = parseFloat(quantity)
-    if (!qty || qty <= 0) return
-    onAddFood({ ...selectedFood, serving_size: qty })
+    const qty = parseQuantity(quantity)
+    if (qty === null) return
+    // La quantité est transmise à part : la fiche de l'aliment (serving_size = référence) reste intacte
+    onAddFood(selectedFood, qty)
     clearDraft()
     onClose()
   }
@@ -289,8 +297,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   }
 
   const handleConfirmRecipe = () => {
-    const servings = parseFloat(recipeServings)
-    if (!servings || servings <= 0) return
+    const servings = parseQuantity(recipeServings)
+    if (servings === null) return
     if (onAddRecipe) onAddRecipe(selectedRecipe, servings)
     setSelectedRecipe(null)
     setRecipeServings('1')
@@ -300,21 +308,26 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
 
   const handleCreateFood = async () => {
     setCreateError('')
+    const servingSize = parseQuantity(newFood.serving_size)
+    const values = Object.fromEntries(['calories', 'proteins', 'carbs', 'fats'].map(k => [k, toFiniteNumber(newFood[k])]))
+    if (!newFood.name?.trim()) { setCreateError("Donne un nom à l'aliment."); return }
+    if (servingSize === null) { setCreateError('La quantité de référence doit être un nombre supérieur à zéro.'); return }
+    if (Object.values(values).some(v => v === null || v < 0)) {
+      setCreateError('Renseigne les calories, protéines, glucides et lipides (0 si l’aliment n’en contient pas).')
+      return
+    }
     try {
       const createdFood = await addFood({
         ...newFood,
-        serving_size: parseFloat(newFood.serving_size) || 0,
-        calories: parseFloat(newFood.calories) || 0,
-        proteins: parseFloat(newFood.proteins) || 0,
-        carbs: parseFloat(newFood.carbs) || 0,
-        fats: parseFloat(newFood.fats) || 0,
+        serving_size: servingSize,
+        ...values,
         // Produit scanné introuvable : il rejoint la base partagée, marqué non vérifié
         ...(newFood.barcode && { source: 'user', verified: false }),
       })
-      onAddFood(createdFood)
       setNewFood(defaultNewFood)
-      clearDraft()
-      onClose()
+      setShowAddForm(false)
+      // L'utilisateur choisit ensuite explicitement la quantité consommée
+      handleSelectFood(createdFood)
     } catch (error) {
       // Code-barres enregistré entre-temps par un autre user : on reprend sa fiche
       if (newFood.barcode && error?.code === '23505') {
@@ -340,28 +353,17 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
   )
 
   // Macros prévisualisées selon la quantité saisie
-  const previewMacros = selectedFood && quantity ? (() => {
-    const qty = parseFloat(quantity) || 0
-    const ratio = qty / selectedFood.serving_size
-    return {
-      calories: Math.round(selectedFood.calories * ratio),
-      proteins: Math.round(selectedFood.proteins * ratio * 10) / 10,
-      carbs: Math.round(selectedFood.carbs * ratio * 10) / 10,
-      fats: Math.round(selectedFood.fats * ratio * 10) / 10,
-    }
-  })() : null
+  // Arrondi d'affichage : kcal à l'unité, macros au dixième
+  const roundForDisplay = (n) => n && ({
+    calories: Math.round(n.calories),
+    proteins: Math.round(n.proteins * 10) / 10,
+    carbs: Math.round(n.carbs * 10) / 10,
+    fats: Math.round(n.fats * 10) / 10,
+  })
+  const previewMacros = selectedFood ? roundForDisplay(scaleFoodNutrition(selectedFood, quantity)) : null
 
   // Macros prévisualisées selon le nombre de portions de recette saisi
-  const previewRecipeMacros = selectedRecipe && recipeServings ? (() => {
-    const servings = parseFloat(recipeServings) || 0
-    const nutrition = calculateRecipeNutrition(selectedRecipe, servings)
-    return {
-      calories: Math.round(nutrition.calories),
-      proteins: Math.round(nutrition.proteins * 10) / 10,
-      carbs: Math.round(nutrition.carbs * 10) / 10,
-      fats: Math.round(nutrition.fats * 10) / 10,
-    }
-  })() : null
+  const previewRecipeMacros = selectedRecipe ? roundForDisplay(calculateRecipeNutrition(selectedRecipe, recipeServings)) : null
 
   if (!isOpen) return null
 
@@ -490,7 +492,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                   </span>
                 </div>
                 <p style={{ fontSize: '13px', color: 'var(--text-secondary)', fontWeight: '600', margin: 0, marginLeft: '24px' }}>
-                  {selectedFood.brand && `${selectedFood.brand} · `}Réf. {selectedFood.serving_size}{selectedFood.serving_unit} · {selectedFood.calories} kcal
+                  {selectedFood.brand && `${selectedFood.brand} · `}{selectedFood.calories} kcal pour {formatQuantity(selectedFood.serving_size, selectedFood.serving_unit)}
                 </p>
               </div>
               )}
@@ -527,7 +529,8 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                 {/* Contrôle principal */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
                   <button
-                    onClick={() => setQuantity(q => String(Math.max(0.1, Math.round(((parseFloat(q) || 0) - 5) * 10) / 10)))}
+                    aria-label="Diminuer la quantité"
+                    onClick={() => setQuantity(q => { const step = getQuantityStep(selectedFood.serving_unit); return String(Math.max(step, cleanNumber((parseFloat(q) || 0) - step))) })}
                     style={{
                       width: '52px', height: '52px', borderRadius: 'var(--r-sm)', flexShrink: 0,
                       border: 'none', background: 'var(--surface)',
@@ -566,11 +569,12 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                       transform: 'translateY(-50%)',
                       fontSize: '14px', fontWeight: '700',
                       color: 'var(--text-secondary)', pointerEvents: 'none'
-                    }}>{selectedFood.serving_unit}</span>
+                    }}>{unitLabel(selectedFood.serving_unit)}</span>
                   </div>
 
                   <button
-                    onClick={() => setQuantity(q => String(Math.round(((parseFloat(q) || 0) + 5) * 10) / 10))}
+                    aria-label="Augmenter la quantité"
+                    onClick={() => setQuantity(q => String(cleanNumber((parseFloat(q) || 0) + getQuantityStep(selectedFood.serving_unit))))}
                     style={{
                       width: '52px', height: '52px', borderRadius: 'var(--r-sm)', flexShrink: 0,
                       border: 'none', background: 'var(--surface)',
@@ -586,7 +590,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
 
                 {/* Raccourcis rapides */}
                 <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                  {[25, 50, 100, 150, 200].map(v => {
+                  {getQuickQuantities(selectedFood.serving_unit, selectedFood.serving_size).map(v => {
                     const active = quantity === String(v)
                     return (
                       <button
@@ -599,7 +603,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                           background: active ? 'var(--accent-ghost)' : 'transparent',
                           color: active ? 'var(--accent)' : 'var(--text-secondary)'
                         }}
-                      >{v}{selectedFood.serving_unit}</button>
+                      >{formatQuantity(v, selectedFood.serving_unit)}</button>
                     )
                   })}
                 </div>
@@ -636,7 +640,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                         >
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{portion.name}</span>
                           <span style={{ flexShrink: 0, color: active ? 'var(--accent)' : 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-                            {Number(portion.quantity)}{selectedFood.serving_unit}
+                            {formatQuantity(portion.quantity, selectedFood.serving_unit)}
                           </span>
                         </button>
                         <button
@@ -701,7 +705,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                   )}
                   {activePortion && (parseFloat(portionCount) || 0) !== 1 && (
                     <p style={{ margin: 0, fontSize: '13px', fontWeight: '600', color: 'var(--text-secondary)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                      {portionCount || 0} × {activePortion.name} = {parseFloat(quantity) || 0}{selectedFood.serving_unit}
+                      {portionCount || 0} × {activePortion.name} = {formatQuantity(parseFloat(quantity) || 0, selectedFood.serving_unit)}
                     </p>
                   )}
 
@@ -728,7 +732,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                         style={{ fontSize: '16px', paddingRight: '28px' }}
                       />
                       <span style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', fontSize: '13px', fontWeight: '700', color: 'var(--text-secondary)', pointerEvents: 'none' }}>
-                        {selectedFood.serving_unit}
+                        {unitLabel(selectedFood.serving_unit)}
                       </span>
                     </div>
                   </div>
@@ -737,7 +741,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                     className="btn btn-outline btn-small"
                     style={{ marginTop: 0 }}
                     onClick={handleSavePortion}
-                    disabled={savingPortion || !portionName.trim() || !(parseFloat(portionQuantity) > 0)}
+                    disabled={savingPortion || !portionName.trim() || parseQuantity(portionQuantity) === null}
                   >
                     <Plus size={16} weight="bold" />
                     Créer la portion
@@ -797,9 +801,9 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                   onClick={handleConfirmFood}
                   className="btn"
                   style={{ flex: 2 }}
-                  disabled={!quantity || parseFloat(quantity) <= 0}
+                  disabled={parseQuantity(quantity) === null}
                 >
-                  Ajouter au repas
+                  Ajouter {parseQuantity(quantity) !== null ? formatQuantity(parseQuantity(quantity), selectedFood.serving_unit) : 'au repas'}
                 </button>
               </div>
 
@@ -960,7 +964,7 @@ function AddFoodModal({ isOpen, onClose, onAddFood, onAddRecipe, userId }) {
                   onClick={handleConfirmRecipe}
                   className="btn"
                   style={{ flex: 2 }}
-                  disabled={!recipeServings || parseFloat(recipeServings) <= 0}
+                  disabled={parseQuantity(recipeServings) === null}
                 >
                   Ajouter au repas
                 </button>

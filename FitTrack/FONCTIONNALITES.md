@@ -113,34 +113,41 @@ Assistant obligatoire au premier lancement, avec barre de progression (`Étape X
 ## 5. Nutrition (`/nutrition`)
 
 ### Suivi journalier
-- Chargement automatique des repas du jour (`meals` de la date courante).
+- Chargement automatique des repas du jour (`meals` de la date courante). La date est celle du **fuseau de l'appareil** (`getLocalDateKey`, [dateUtils.js](src/utils/dateUtils.js)), plus la date UTC : un repas saisi après minuit tombe sur le bon jour.
+- Si l'application reste ouverte au passage de minuit (ou revient au premier plan un autre jour), les repas du nouveau jour sont rechargés sans mélanger les deux journées.
 - Anneau de calories + note contextuelle (« Plus que X kcal… » / « Objectif atteint ! »).
 - Trois anneaux de macros avec valeurs consommées / objectifs.
 
 ### Quatre repas
 Petit-déjeuner · Déjeuner · Dîner · Collations — chacun avec son bouton d'ajout et sa liste.
 
-Chaque ligne d'aliment affiche : nom, calories recalculées selon la quantité, quantité + unité, marque, et trois badges macro (P / G / L). Suppression avec indicateur de chargement inline. État vide explicite (« Aucun aliment ajouté »).
+Chaque ligne d'aliment affiche : nom, calories recalculées selon la quantité, quantité + unité (« 150 g », « 1,5 unités »), marque, et trois badges macro (P / G / L). Une valeur impossible à calculer (aliment sans quantité de référence ou avec une macro manquante) s'affiche `?`, et un avertissement apparaît sur la carte du jour : elle n'est jamais comptée comme 0. Suppression avec indicateur de chargement inline. État vide explicite (« Aucun aliment ajouté »).
 
 ### Ajout d'aliment (`AddFoodModal`)
 Modale en bottom-sheet avec deux onglets :
 
 **Onglet Aliments**
 - Recherche déclenchée à partir de 2 caractères, sur le nom *et* la marque (`ilike`), 20 résultats max.
-- Sélection d'un aliment → écran de saisie de quantité : quantité pré-remplie avec la portion de référence, raccourcis de quantités, et **prévisualisation en direct des macros** pour la quantité saisie.
-- **Création d'un nouvel aliment** : nom, marque, catégorie (Fruits, Légumes, Protéines, Produits laitiers, Céréales, Snacks, Autre), portion de référence, unité (g / ml / unité), calories, protéines, glucides, lipides.
+- Sélection d'un aliment → écran de saisie de quantité : rappel de la référence (« 130 kcal pour 100 g »), quantité pré-remplie (portion de l'emballage si elle est dans la même unité, sinon la quantité de référence), **prévisualisation en direct des macros**, bouton « Ajouter 150 g ».
+- **Quantités rapides et pas selon l'unité** : g → 25 / 50 / 100 / 150 / 200 (pas de 5) ; ml → 100 / 200 / 250 / 330 / 500 (pas de 5) ; unité → 0,5 / 1 / 2 / 3 (pas de 0,5).
+- **Saisie validée** : décimales acceptées (virgule ou point) ; refus d'une quantité nulle, négative, non numérique, infinie ou supérieure à 100 000. La quantité saisie est celle enregistrée dans `meal_foods.quantity`, toujours dans l'unité de l'aliment.
+- **Portions personnelles** : une portion (ex. « bol » = 40 g) multipliée par un nombre de portions donne une quantité copiée dans le repas ; modifier ou supprimer la portion ne change pas les repas passés.
+- **Création d'un nouvel aliment** : nom, marque, catégorie (Fruits, Légumes, Protéines, Produits laitiers, Céréales, Snacks, Autre), quantité de référence (> 0), unité (g / ml / unité), calories, protéines, glucides, lipides — les quatre valeurs sont obligatoires (un champ vide n'est plus enregistré comme 0). L'aliment créé passe ensuite par l'écran de saisie de quantité au lieu d'être ajouté directement.
+- **Open Food Facts** : les valeurs `*_100g` sont enregistrées pour 100 **ml** si le produit est vendu en ml, sinon pour 100 g. Un produit dont une macro manque n'est pas complété par 0 : le champ reste vide dans le formulaire de création.
 
 **Onglet Recettes**
 - Liste des recettes de l'utilisateur avec recherche par nom, ajout en un clic au repas sélectionné.
 
 ### Objectifs de macros (`EditMacrosModal`)
-Édition des quatre objectifs quotidiens (calories, protéines, glucides, lipides). Persistés dans `user_profiles` (`daily_calorie_goal`, `daily_protein_goal`, `daily_carbs_goal`, `daily_fats_goal`) et rechargés à chaque session.
+Édition des quatre objectifs quotidiens (calories, protéines, glucides, lipides). Persistés dans `user_profiles` (`daily_calorie_goal`, `daily_protein_goal`, `daily_carbs_goal`, `daily_fats_goal`) et rechargés à chaque session. Modifier une macro recalcule les calories en 4/4/9 ; modifier les calories répartit selon la répartition courante. Un objectif réglé à 0 est conservé au rechargement, et un échec de sauvegarde affiche un message ([nutritionGoals.js](src/utils/nutritionGoals.js)).
 Valeurs par défaut : **2700 kcal · 120 g P · 400 g G · 70 g L**.
 
 ### Calcul nutritionnel
 Les totaux agrègent **aliments + recettes** :
-- aliment : `valeur × (quantité / portion de référence)`
-- recette : macros de tous les ingrédients, divisées par le nombre de portions, multipliées par les portions consommées.
+- aliment : `valeur de référence × quantité / quantité de référence`, dans la même unité ; aucune conversion g ↔ ml ↔ pièce ([nutritionMath.js](src/utils/nutritionMath.js)).
+- recette : macros de tous les ingrédients, divisées par le nombre de portions, multipliées par les portions consommées (facteur appliqué une seule fois).
+- Les calories de la source sont conservées (pas de recalcul 4/4/9 sur les aliments).
+- **Aucun arrondi intermédiaire** : les totaux du jour additionnent les valeurs exactes ; l'arrondi n'a lieu qu'à l'affichage (calories à l'entier, macros à 0,1 dans les prévisualisations).
 
 ---
 
@@ -149,10 +156,12 @@ Les totaux agrègent **aliments + recettes** :
 - **Liste** : carte par recette avec nom, description, badges kcal/P/G/L pour une portion, nombre d'ingrédients et de portions. État vide avec CTA « Créer ma première recette ».
 - **Création / édition (`CreateRecipeModal`)** — assistant en 2 étapes :
   1. Nom, description, nombre de portions.
-  2. Recherche d'aliments (debounce 300 ms, exclusion des ingrédients déjà ajoutés), ajout, quantité modifiable par ingrédient, suppression, **prévisualisation des macros de la recette en temps réel**.
+  2. Recherche d'aliments (debounce 300 ms, exclusion des ingrédients déjà ajoutés), ajout, quantité modifiable par ingrédient (décimales acceptées, toutes vérifiées avant l'enregistrement), suppression, **prévisualisation des macros de la recette en temps réel**.
 - **Détail (`RecipeDetailModal`)** : macros recalculées selon le nombre de portions choisi, puis ajout direct à un repas (Petit-déjeuner / Déjeuner / Dîner / Collation). Boutons Modifier et Supprimer.
 - **Suppression** avec confirmation ; les ingrédients sont supprimés en cascade.
-- Deux modes d'ajout au repas coexistent : en **entrée-recette** unique (`meal_recipes`, depuis la page Nutrition) ou en **éclatement des ingrédients** en aliments individuels (`addRecipeToMeal`, depuis le détail de recette).
+- Deux modes d'ajout au repas coexistent : en **entrée-recette** unique (`meal_recipes`, depuis la page Nutrition) ou en **éclatement des ingrédients** en aliments individuels (`addRecipeToMeal`, depuis le détail de recette). Dans les deux cas, le repas existant du même type et du même jour est réutilisé.
+- L'éclatement garde les quantités décimales exactes (¼ de recette avec 1 œuf → 0,25 œuf ; avant, la quantité était arrondie à l'entier).
+- ⚠️ Une entrée-recette est un **lien vivant** : modifier la recette change aussi les valeurs des repas passés qui la contiennent.
 
 ---
 
@@ -182,16 +191,23 @@ Les totaux agrègent **aliments + recettes** :
   - **Musculation** — séries individuelles : répétitions + charge + unité, ajout/suppression de séries à la volée.
   - **Cardio** — intervalles en minutes + secondes (stockés en secondes, marqués par `weight_unit = 'sec'`).
 - Champs complémentaires : temps de repos (défaut 60 s) et notes libres.
-- Chaque série renseignée avec une charge est **automatiquement journalisée dans l'historique** de l'exercice.
+- Le programme est une **prévision** : ajouter ou modifier un exercice n'écrit rien dans l'historique.
+- **Séances** — ⚠️ **nécessitent la migration [20261215_workout_sessions.sql](supabase/migrations/20261215_workout_sessions.sql), pas encore appliquée sur Supabase.** Tant qu'elle ne l'est pas, la page affiche « Le suivi des séances n’est pas encore configuré dans Supabase… » au lieu de ces fonctions. Une fois la migration appliquée :
+  - « Démarrer la séance » depuis un jour copie une **photographie** des exercices prévus : modifier ou supprimer le programme ensuite ne change pas la séance.
+  - Chaque série est **validée** (charge + unité et répétitions, ou durée en cardio) ou **ignorée** ; un exercice entier peut être passé. Les valeurs prévues sont proposées mais ne comptent pas tant que la série n'est pas validée.
+  - Une seule séance en cours par utilisateur. Elle est retrouvée à l'ouverture de la page, même sans programme, par une bannière « Reprendre la séance » / « Abandonner ».
+  - Les valeurs saisies mais pas encore validées sont gardées sur l'appareil (`localStorage`) et restaurées au rechargement, affichées comme brouillon. Elles ne comptent jamais comme performances et ne suivent pas sur un autre appareil.
+  - « Terminer » exige au moins une série effectuée ; en cas d'erreur, la séance reste en cours. Seule une séance **terminée** alimente l'historique, les statistiques, les suggestions et le streak.
 
 ### Modification d'exercice (`EditExerciseModal`)
 Édition des séries existantes, ajout de nouvelles, suppression (avec suivi des ids supprimés), puis **renumérotation automatique** des séries.
 
 ### Historique & progression (`ExerciseHistoryModal`)
+- Basé sur les **séances terminées** (date, séries effectuées, charges, unités, durée). L'ancien historique `exercise_history` reste visible dans une section repliable marquée comme non vérifiée : il est conservé, mais exclu des statistiques et des suggestions.
 - **Statistiques** : charge max, min, moyenne, et tendance (moyenne des 3 dernières séances vs les 3 précédentes).
 - **Courbe d'évolution** des charges (Recharts, 20 derniers points).
 - **Liste paginée** des séances (« voir plus »).
-- **Suggestion intelligente de charge** (`suggestWeightIncrease`) — nécessite au moins 3 séances. L'algorithme calcule un taux de réussite (séances à ≥ 3 séries et ≥ 10 reps) sur les 5 dernières séances, ainsi qu'une tendance de charge, puis recommande :
+- **Suggestion intelligente de charge** (`suggestWeightIncrease`) — nécessite au moins 3 séances **terminées** distinctes, dans une même unité (kg ou lbs), cardio exclu. L'algorithme calcule un taux de réussite (séances à ≥ 3 séries et ≥ 10 reps) sur les 5 dernières séances, ainsi qu'une tendance de charge, puis recommande :
 
   | Taux de réussite | Tendance | Recommandation | Confiance |
   |---|---|---|---|
@@ -233,8 +249,10 @@ Bouton flottant permanent sur la page Entraînement, dépliable en panneau : aff
   - < 30 jours → « Incroyable régularité ! »
   - ≥ 30 jours → « Tu es une machine ! »
 - **Mini-calendrier des 7 derniers jours** : case cochée pour chaque jour actif, jour courant entouré, animation en cascade.
-- **Journalisation automatique** : un jour compte comme actif dès qu'il y a un entraînement (`has_workout`, déclenché à l'ajout d'un exercice) **ou** un repas enregistré (`has_logged_nutrition`, déclenché au chargement des repas). Un enregistrement par utilisateur et par date (`upsert` sur `user_id, activity_date`).
-- La série s'interrompt dès qu'un jour de la chaîne est manquant ou inactif ; historique analysé sur 365 jours max.
+- **Journalisation automatique** : un jour compte comme actif dès qu'il y a un entraînement (`has_workout`, déclenché quand une séance est **terminée** — ajouter un exercice à un programme ne compte plus) **ou** un repas enregistré (`has_logged_nutrition`). Un enregistrement par utilisateur et par date (`upsert` sur `user_id, activity_date`).
+- L'upsert n'envoie que l'indicateur à passer à vrai : un entraînement puis un repas le même jour gardent **les deux** indicateurs (avant, le second écrasait le premier à `false`).
+- Les jours sont calculés dans le **fuseau de l'appareil**, indépendamment des changements d'heure.
+- Si aujourd'hui n'est pas encore actif, la série d'hier est conservée jusqu'à la fin de la journée ; un jour manquant l'interrompt. Historique analysé sur 365 jours max.
 
 ---
 
@@ -304,10 +322,14 @@ Spinners de chargement par écran, opacité réduite pendant les suppressions, c
 | `day_exercises` | Exercices d'un jour |
 | `exercise_sets` | Séries individuelles (`set_number`, reps, poids, unité) |
 | `exercises` | Bibliothèque d'exercices (nom, groupe musculaire, matériel) |
-| `exercise_history` | Historique des charges par exercice (`performed_at`) |
+| `exercise_history` | Ancien historique (lecture seule, origine non vérifiable, exclu des stats) |
+| `workout_sessions` | Séances (`in_progress` / `completed`, photographie `plan` du jour, durée) — ⚠️ migration [supabase/migrations/](supabase/migrations/) **non appliquée** |
+| `workout_session_sets` | Séries réellement saisies (`done` / `skipped`, reps, charge + unité, ou durée cardio) — même migration, **non appliquée** |
 | `weight_progress` | Pesées (`weight`, `notes`, `recorded_at`) |
 | `user_activity` | Activité quotidienne pour le streak |
 | `user_notes` | Note personnelle unique par utilisateur |
+
+**Quantités** : `meal_foods.quantity`, `recipe_ingredients.quantity` et `food_portions.quantity` sont exprimées dans l'unité de l'aliment (`foods.serving_unit`), et les macros de `foods` valent pour `serving_size`. Seul `recipe_ingredients.quantity` est déclaré dans le dépôt (`NUMERIC`, [database/recipes.sql](database/recipes.sql)) ; `recipes.servings` y est `INTEGER` (l'interface ne propose que des entiers). Le type de `meal_foods.quantity`, `food_portions.quantity`, `meal_recipes.servings` et `foods.serving_size` **n'est pas versionné et reste à vérifier** sur Supabase : les quantités décimales (0,25 ; 1,5) supposent une colonne `numeric` ou `real`.
 
 **Sécurité** : Row Level Security activée avec policies par utilisateur sur `recipes`, `recipe_ingredients` et `user_activity` (scripts dans [database/](database/)). Les scripts SQL des autres tables ne sont pas versionnés — le dossier `database/` est dans le `.gitignore`.
 
