@@ -227,7 +227,8 @@ Bouton flottant permanent sur la page Entraînement, dépliable en panneau : aff
 ## 8. Profil & progression (`/profile`)
 
 - **En-tête** : initiales en avatar, nom complet, email, et trois stats — Taille (cm), Poids (kg), Objectif (kg).
-- **Édition du profil** (modale) : prénom, nom, date de naissance, taille, poids actuel, objectif de poids, objectif fitness, niveau d'activité.
+- **Édition du profil** (modale) : prénom, nom, date de naissance, taille, poids actuel, objectif de poids, objectif fitness, niveau d'activité. Un poids modifié crée une nouvelle pesée ([profileService.js](src/services/profileService.js) `saveProfileEdits`).
+- **Objectif fitness** : `lose_weight`, `gain_muscle`, `maintain`, `recomp` ([fitnessGoals.js](src/utils/fitnessGoals.js)), seules valeurs acceptées par la contrainte `user_profiles_fitness_goal_check`. Un ancien `get_fit` reste affiché (« Remise en forme ») mais n'est jamais converti : l'enregistrement est refusé avec un message tant que l'utilisateur n'a pas choisi un objectif valide, car PostgreSQL revérifie la contrainte sur la ligne entière à chaque modification.
 - **Carte Premium** : « Passer à Premium » — **placeholder visuel, sans logique associée**.
 - **Suivi du poids** :
   - Bouton « Ajouter » → modale de pesée (poids au dixième + note optionnelle).
@@ -332,6 +333,8 @@ Spinners de chargement par écran, opacité réduite pendant les suppressions, c
 **Quantités** : `meal_foods.quantity`, `recipe_ingredients.quantity` et `food_portions.quantity` sont exprimées dans l'unité de l'aliment (`foods.serving_unit`), et les macros de `foods` valent pour `serving_size`. Seul `recipe_ingredients.quantity` est déclaré dans le dépôt (`NUMERIC`, [database/recipes.sql](database/recipes.sql)) ; `recipes.servings` y est `INTEGER` (l'interface ne propose que des entiers). Le type de `meal_foods.quantity`, `food_portions.quantity`, `meal_recipes.servings` et `foods.serving_size` **n'est pas versionné et reste à vérifier** sur Supabase : les quantités décimales (0,25 ; 1,5) supposent une colonne `numeric` ou `real`.
 
 **Sécurité** : Row Level Security activée avec policies par utilisateur sur `recipes`, `recipe_ingredients` et `user_activity` (scripts dans [database/](database/)). Les scripts SQL des autres tables ne sont pas versionnés — le dossier `database/` est dans le `.gitignore`.
+
+**RLS `user_profiles` (Phase 04.1)** : la politique `Allow all for authenticated users` (`FOR ALL`, `auth.role() = 'authenticated'`) est permissive ; combinée par OR aux politiques `auth.uid() = user_id`, elle donne à tout utilisateur connecté l'accès en lecture et écriture à tous les profils. La migration [20261216_user_profiles_drop_permissive_policy.sql](supabase/migrations/20261216_user_profiles_drop_permissive_policy.sql) la supprime, et elle seule, après avoir vérifié que des politiques propriétaire couvrent SELECT, INSERT, UPDATE et DELETE — ⚠️ **préparée, non appliquée**. Besoins réels du code sur `user_profiles` : SELECT (lecture du profil, retour des `upsert`/`update`), INSERT et UPDATE (`upsert` de l'onboarding, édition, objectifs macro, synchronisation du poids) ; aucun DELETE dans le code actuel. `weight_progress` : politiques SELECT/INSERT/UPDATE/DELETE limitées au propriétaire (certaines redondantes, conservées). `weight_progress.weight` et `user_profiles.current_weight` sont en `NUMERIC(5,2)`.
 
 ---
 

@@ -2,17 +2,22 @@ import { useState, useEffect } from "react";
 import { User, Target, Medal, TrendUp, Gear, Bell, ShieldCheck, Question, SignOut, CaretRight, Calendar, PencilSimple, FloppyDisk, X, Plus, Trash } from '@phosphor-icons/react';
 import { useAuth } from "../context/AuthContext";
 import { useNavigate } from "react-router-dom";
-import { getUserProfile, updateUserProfile } from "../services/profileService";
-import { getWeightProgress, deleteWeightProgress} from "../services/progressService";
+import { getUserProfile, saveProfileEdits } from "../services/profileService";
+import { getWeightProgress, deleteWeightProgress, getLatestWeight, resolveCurrentWeight } from "../services/progressService";
+import { getFitnessGoalOptions } from "../utils/fitnessGoals";
 import ProgressChart from "../components/ProgressChart";
 import AddWeightModal from "../components/AddWeightModal";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { fr } from "date-fns/locale";
+
+const PROFILE_SYNC_WARNING =
+  "La pesée est à jour, mais le poids enregistré dans le profil n'a pas pu être synchronisé. La dernière pesée reste utilisée pour l'affichage.";
 
 function Profile() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
+  const [latestWeight, setLatestWeight] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editData, setEditData] = useState({});
@@ -24,6 +29,9 @@ function Profile() {
   const [loadingProgress, setLoadingProgress] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   
+  // Poids affiché partout : dernière pesée, sinon valeur du profil
+  const currentWeight = resolveCurrentWeight(latestWeight, profile);
+
   const [showAllWeights, setShowAllWeights] = useState(false);
   const [historyPage, setHistoryPage] = useState(1);
   const ITEMS_PER_PAGE = 5;
@@ -40,14 +48,22 @@ function Profile() {
 
   const loadProfile = async () => {
     try {
-      const data = await getUserProfile();
+      const [data, latest] = await Promise.all([
+        getUserProfile(),
+        // Sans dernière pesée lisible, le poids du profil prend le relais
+        getLatestWeight().catch((error) => {
+          console.error("Erreur chargement dernière pesée:", error);
+          return null;
+        }),
+      ]);
       setProfile(data);
+      setLatestWeight(latest);
       setEditData({
         first_name: data?.first_name || "",
         last_name: data?.last_name || "",
         date_of_birth: data?.date_of_birth || "",
         height: data?.height || "",
-        current_weight: data?.current_weight || "",
+        current_weight: resolveCurrentWeight(latest, data) ?? "",
         target_weight: data?.target_weight || "",
         fitness_goal: data?.fitness_goal || "",
         activity_level: data?.activity_level || "",
@@ -78,9 +94,10 @@ function Profile() {
 
     setDeletingId(id);
     try {
-      await deleteWeightProgress(id);
+      const result = await deleteWeightProgress(id);
       await loadProgressData();
       await loadProfile();
+      if (!result.profileSynced) alert(PROFILE_SYNC_WARNING);
     } catch (error) {
       console.error("Erreur suppression:", error);
       alert("Erreur lors de la suppression");
@@ -119,7 +136,7 @@ function Profile() {
         last_name: profile.last_name || "",
         date_of_birth: profile.date_of_birth || "",
         height: profile.height || "",
-        current_weight: profile.current_weight || "",
+        current_weight: currentWeight ?? "",
         target_weight: profile.target_weight || "",
         fitness_goal: profile.fitness_goal || "",
         activity_level: profile.activity_level || "",
@@ -138,7 +155,18 @@ function Profile() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await updateUserProfile(editData);
+      const result = await saveProfileEdits(editData, currentWeight);
+      if (result.validationError) {
+        alert(result.validationError); // la fenêtre reste ouverte avec la saisie
+        return;
+      }
+      if (result.weightRecorded) await loadProgressData();
+      if (!result.profileSaved) {
+        // Pas de rechargement du formulaire : la saisie non sauvegardée reste à l'écran
+        setLatestWeight(result.weightEntry);
+        alert("La nouvelle pesée est enregistrée, mais les autres informations du profil n'ont pas pu être sauvegardées.");
+        return;
+      }
       await loadProfile();
       setShowModal(false);
     } catch (error) {
@@ -149,9 +177,10 @@ function Profile() {
     }
   };
 
-  const handleWeightSaved = () => {
+  const handleWeightSaved = (result) => {
     loadProgressData();
     loadProfile();
+    if (result && !result.profileSynced) alert(PROFILE_SYNC_WARNING);
   };
 
   const fullName = profile
@@ -163,17 +192,6 @@ function Profile() {
     .map((n) => n[0])
     .join("")
     .toUpperCase();
-
-  const fitnessGoalLabels = {
-    lose_weight: "Perte de poids",
-    gain_muscle: "Prise de masse",
-    maintain: "Maintien",
-    get_fit: "Remise en forme",
-  };
-
-  const goalLabel = profile?.fitness_goal
-    ? fitnessGoalLabels[profile.fitness_goal]
-    : "Non défini";
 
   if (loading) {
     return (
@@ -296,7 +314,7 @@ function Profile() {
                 marginBottom: "4px",
               }}
             >
-              {profile?.current_weight || "-"}
+              {currentWeight ?? "-"}
             </div>
             <div
               style={{
@@ -410,6 +428,7 @@ function Profile() {
                     data={weightData}
                     type="weight"
                     targetWeight={profile?.target_weight}
+                    goal={profile?.fitness_goal}
                   />
 
                   {/* HISTORIQUE AVEC PAGINATION */}
@@ -533,7 +552,7 @@ function Profile() {
                               >
                                 {/* FIX: Vérifier que la date est valide avant de formater */}
                                 {entry.recorded_at ? (
-                                  format(new Date(entry.recorded_at), "d MMMM yyyy", {
+                                  format(parseISO(entry.recorded_at), "d MMMM yyyy", {
                                     locale: fr,
                                   })
                                 ) : (
@@ -1011,10 +1030,9 @@ function Profile() {
                   className="form-input"
                 >
                   <option value="">Sélectionner...</option>
-                  <option value="lose_weight">Perte de poids</option>
-                  <option value="gain_muscle">Prise de masse</option>
-                  <option value="maintain">Maintien</option>
-                  <option value="get_fit">Remise en forme</option>
+                  {getFitnessGoalOptions(editData.fitness_goal).map((goal) => (
+                    <option key={goal.value} value={goal.value}>{goal.label}</option>
+                  ))}
                 </select>
               </div>
 
@@ -1073,7 +1091,7 @@ function Profile() {
         <AddWeightModal
           onClose={() => setShowAddWeight(false)}
           onSave={handleWeightSaved}
-          currentWeight={profile?.current_weight}
+          currentWeight={currentWeight}
         />
       )}
     </div>

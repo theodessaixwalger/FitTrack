@@ -21,3 +21,9 @@ export const addDaysToDateKey = (dateKey, amount) => {
 
 // Convention de Date#getDay : 0 = dimanche, 1 = lundi, …, 6 = samedi.
 export const getDayIndexFromDateKey = (dateKey) => dateKeyToUTC(dateKey).getUTCDay()
+
+// Minuit local du jour donné (Date), pour borner une requête sur un horodatage
+export const startOfLocalDay = (dateKey) => {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  return new Date(y, m - 1, d)
+}

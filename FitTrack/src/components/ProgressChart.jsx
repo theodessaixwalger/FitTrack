@@ -1,4 +1,3 @@
-import { useState, useEffect } from 'react';
 import {
   AreaChart,
   Area,
@@ -11,38 +10,24 @@ import {
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
 import { fr } from 'date-fns/locale';
-import { TrendDown, TrendUp, ChartLine } from '@phosphor-icons/react';
+import { TrendDown, TrendUp, ChartLine, Minus } from '@phosphor-icons/react';
+import { interpretWeightChange } from '../utils/weightProgress';
 
-function ProgressChart({ data, targetWeight }) {
-  const [chartData, setChartData] = useState([]);
-  const [stats, setStats] = useState({ current: 0, change: 0, trend: 'neutral' });
+// Couleur selon la lecture de l'objectif, jamais selon le seul sens de la variation
+const TONE_COLORS = {
+  aligned: 'var(--success)',
+  opposite: 'var(--warning)',
+  stable: 'var(--accent)',
+  neutral: 'var(--text-secondary)'
+};
 
-  useEffect(() => {
-    if (data && data.length > 0) {
-      const formatted = data.map(item => ({
-        date: format(parseISO(item.recorded_at), 'dd MMM', { locale: fr }),
-        fullDate: format(parseISO(item.recorded_at), 'dd MMMM yyyy', { locale: fr }),
-        value: item.weight,
-        target: targetWeight
-      }));
+const formatKg = (n) => `${n.toFixed(1)} kg`;
 
-      setChartData(formatted);
-
-      // Calculer les statistiques
-      if (formatted.length >= 2) {
-        const current = formatted[formatted.length - 1].value;
-        const previous = formatted[0].value;
-        const change = current - previous;
-        const trend = change < 0 ? 'down' : change > 0 ? 'up' : 'neutral';
-        
-        setStats({ current, change, trend });
-      }
-    }
-  }, [data, targetWeight]);
-
-  const CustomTooltip = ({ active, payload }) => {
-    if (active && payload && payload.length) {
-      return (
+// Infobulle : lit la série de poids par sa clé, la ligne d'objectif pouvant venir en premier
+export function WeightTooltip({ active, payload }) {
+  const point = active ? payload?.find((p) => p.dataKey === 'value') : null;
+  if (!point) return null;
+  return (
         <div style={{
           background: 'var(--surface-elevated)',
           padding: '11px 14px',
@@ -58,7 +43,7 @@ function ProgressChart({ data, targetWeight }) {
             letterSpacing: '0.6px',
             marginBottom: '5px'
           }}>
-            {payload[0].payload.fullDate}
+            {point.payload.fullDate}
           </p>
           <p style={{
             fontSize: '20px',
@@ -68,25 +53,32 @@ function ProgressChart({ data, targetWeight }) {
             fontVariantNumeric: 'tabular-nums',
             margin: 0
           }}>
-            {payload[0].value} kg
+            {point.value} kg
           </p>
-          {payload[0].payload.target && (
+          {point.payload.target && (
             <p style={{ 
               fontSize: '12px', 
               color: 'var(--text-tertiary)',
               marginTop: '4px',
               marginBottom: 0
             }}>
-              Objectif: {payload[0].payload.target} kg
+              Objectif: {point.payload.target} kg
             </p>
           )}
         </div>
-      );
-    }
-    return null;
-  };
+  );
+}
 
-  if (!chartData || chartData.length === 0) {
+function ProgressChart({ data, targetWeight, goal }) {
+  // Dérivé à chaque rendu : aucune statistique ne peut rester d'une période précédente
+  const chartData = (data ?? []).map(item => ({
+    date: format(parseISO(item.recorded_at), 'dd MMM', { locale: fr }),
+    fullDate: format(parseISO(item.recorded_at), 'dd MMMM yyyy', { locale: fr }),
+    value: Number(item.weight),
+    target: targetWeight
+  }));
+
+  if (chartData.length === 0) {
     return (
       <div style={{
         padding: '40px',
@@ -117,78 +109,79 @@ function ProgressChart({ data, targetWeight }) {
     );
   }
 
+  const current = chartData[chartData.length - 1].value;
+  const hasChange = chartData.length >= 2;
+  // Arrondi à l'affichage (0,1 kg) avant lecture : « 0.0 kg » ne peut pas être lu comme une hausse
+  const change = Math.round((current - chartData[0].value) * 10) / 10;
+  const reading = interpretWeightChange(change, goal);
+  const toneColor = TONE_COLORS[reading.tone];
+  const TrendIcon = reading.direction === 'up' ? TrendUp : reading.direction === 'down' ? TrendDown : Minus;
+  const signedChange = `${change > 0 ? '+' : change < 0 ? '−' : ''}${formatKg(Math.abs(change))}`;
+
   return (
     <div>
       {/* Statistiques */}
-      {stats.change !== 0 && (
-        <div style={{
-          display: 'flex',
-          gap: '12px',
-          marginBottom: '20px',
-          padding: '16px',
-          background: 'var(--surface-sunken)',
-          border: '1px solid var(--border)',
-          borderRadius: 'var(--r-md)'
-        }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ 
-              fontSize: '13px', 
-              color: 'var(--text-secondary)',
-              fontWeight: '600',
-              marginBottom: '4px'
-            }}>
-              Poids actuel
-            </div>
-            <div style={{ 
-              fontSize: '24px', 
-              fontWeight: '800',
-              color: 'var(--text-primary)'
-            }}>
-              {stats.current.toFixed(1)} kg
-            </div>
+      <div style={{
+        display: 'flex',
+        gap: '12px',
+        marginBottom: '20px',
+        padding: '16px',
+        background: 'var(--surface-sunken)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--r-md)'
+      }}>
+        <div style={{ flex: 1 }}>
+          <div style={{ 
+            fontSize: '13px', 
+            color: 'var(--text-secondary)',
+            fontWeight: '600',
+            marginBottom: '4px'
+          }}>
+            Poids actuel
           </div>
-          
-          <div style={{ flex: 1 }}>
-            <div style={{ 
-              fontSize: '13px', 
-              color: 'var(--text-secondary)',
-              fontWeight: '600',
-              marginBottom: '4px'
-            }}>
-              Évolution
-            </div>
-            <div style={{ 
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}>
-              {stats.trend === 'down' ? (
-                <>
-                  <TrendDown size={20} color="var(--success)" />
-                  <span style={{ 
-                    fontSize: '20px', 
-                    fontWeight: '800',
-                    color: 'var(--success)'
-                  }}>
-                    {Math.abs(stats.change).toFixed(1)} kg
-                  </span>
-                </>
-              ) : (
-                <>
-                  <TrendUp size={20} color="var(--danger)" />
-                  <span style={{ 
-                    fontSize: '20px', 
-                    fontWeight: '800',
-                    color: 'var(--danger)'
-                  }}>
-                    +{stats.change.toFixed(1)} kg
-                  </span>
-                </>
-              )}
-            </div>
+          <div style={{ 
+            fontSize: '24px', 
+            fontWeight: '800',
+            color: 'var(--text-primary)'
+          }}>
+            {formatKg(current)}
           </div>
         </div>
-      )}
+        
+        <div style={{ flex: 1 }}>
+          <div style={{ 
+            fontSize: '13px', 
+            color: 'var(--text-secondary)',
+            fontWeight: '600',
+            marginBottom: '4px'
+          }}>
+            Évolution
+          </div>
+          <div style={{ 
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px'
+          }}>
+            {hasChange ? (
+              <>
+                <TrendIcon size={20} color={toneColor} />
+                <span style={{ 
+                  fontSize: '20px', 
+                  fontWeight: '800',
+                  color: toneColor
+                }}>
+                  {signedChange}
+                </span>
+              </>
+            ) : (
+              <span style={{ fontSize: '20px', fontWeight: '800', color: 'var(--text-secondary)' }}>—</span>
+            )}
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            {hasChange ? reading.label : 'Une seule pesée sur la période'}
+          </div>
+        </div>
+      </div>
 
       {/* Graphique */}
       <ResponsiveContainer width="100%" height={280}>
@@ -221,7 +214,7 @@ function ProgressChart({ data, targetWeight }) {
             width={44}
           />
           <Tooltip
-            content={<CustomTooltip />}
+            content={<WeightTooltip />}
             cursor={{ stroke: 'var(--accent-line)', strokeWidth: 1, strokeDasharray: '4 4' }}
           />
 

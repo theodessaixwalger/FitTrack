@@ -1,23 +1,32 @@
 import { useState } from 'react';
 import { X, FloppyDisk, Scales } from '@phosphor-icons/react';
 import { saveWeightProgress } from '../services/progressService';
+import { validateBodyWeight } from '../utils/weightProgress';
 
 function AddWeightModal({ onClose, onSave, currentWeight }) {
   const [weight, setWeight] = useState(currentWeight || '');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    // La saisie reste dans le champ : seule l'erreur s'affiche
+    const { kg, error: validationError } = validateBodyWeight(weight);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+    setError(null);
     setSaving(true);
-    
+
     try {
-      await saveWeightProgress(parseFloat(weight), notes);
-      onSave();
+      const result = await saveWeightProgress(kg, notes);
+      onSave(result);
       onClose();
     } catch (error) {
       console.error('Erreur:', error);
-      alert('Erreur lors de l\'enregistrement');
+      setError('Erreur lors de l\'enregistrement. Réessaie dans un instant.');
     } finally {
       setSaving(false);
     }
@@ -55,13 +64,15 @@ function AddWeightModal({ onClose, onSave, currentWeight }) {
                 type="number"
                 step="0.1"
                 value={weight}
-                onChange={(e) => setWeight(e.target.value)}
+                onChange={(e) => { setWeight(e.target.value); setError(null); }}
                 className="form-input"
                 placeholder="70.5"
                 required
                 autoFocus
+                aria-invalid={Boolean(error)}
                 style={{ fontSize: '18px', fontWeight: '600' }}
               />
+              {error && <span role="alert" style={{ display: 'block', marginTop: '6px', fontSize: '13px', color: 'var(--danger)' }}>{error}</span>}
             </div>
 
             <div className="form-group">

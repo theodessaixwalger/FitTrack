@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { FilePlus, Fire } from '@phosphor-icons/react'
 import { saveUserProfile } from '../services/profileService'
 import { getLocalDateKey } from '../utils/dateUtils'
+import { FITNESS_GOALS } from '../utils/fitnessGoals'
 import '../index.css'
 
 function Onboarding() {
@@ -142,12 +143,14 @@ function Onboarding() {
     }
   }
 
-  const fitnessGoals = [
-    { value: 'lose_weight', label: 'Perte de poids', icon: <Fire size={38} />, desc: 'Brûler les graisses' },
-    { value: 'gain_muscle', label: 'Prise de masse', icon: '💪', desc: 'Gagner du muscle' },
-    { value: 'maintain', label: 'Maintien', icon: '⚖️', desc: 'Stabiliser' },
-    { value: 'recomp', label: 'Recomposition', icon: '⚡', desc: 'Transformer' }
-  ]
+  // Valeurs et libellés partagés avec la fiche profil ; seule la présentation est locale
+  const goalCards = {
+    lose_weight: { icon: <Fire size={38} />, desc: 'Brûler les graisses' },
+    gain_muscle: { icon: '💪', desc: 'Gagner du muscle' },
+    maintain: { icon: '⚖️', desc: 'Stabiliser' },
+    recomp: { icon: '⚡', desc: 'Transformer' }
+  }
+  const fitnessGoals = FITNESS_GOALS.map((goal) => ({ ...goal, ...goalCards[goal.value] }))
 
   const activityLevels = [
     { value: 'sedentary', label: 'Sédentaire', icon: '🪑', desc: 'Peu ou pas d\'exercice' },

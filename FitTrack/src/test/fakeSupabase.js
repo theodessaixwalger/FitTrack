@@ -65,7 +65,7 @@ export function createFakeSupabase() {
     let options = {}
     let columns = null
     let single = null
-    let order = null
+    const orders = []
     let limit = Infinity
     const filters = []
 
@@ -77,7 +77,10 @@ export function createFakeSupabase() {
       delete() { op = 'delete'; return q },
       eq(col, val) { filters.push((r) => r[col] === val); return q },
       in(col, vals) { filters.push((r) => vals.includes(r[col])); return q },
-      order(col, { ascending = true } = {}) { order = { col, ascending }; return q },
+      gte(col, val) { filters.push((r) => r[col] >= val); return q },
+      lte(col, val) { filters.push((r) => r[col] <= val); return q },
+      // Plusieurs .order() s'enchaînent : le premier est le critère principal
+      order(col, { ascending = true } = {}) { orders.push({ col, ascending }); return q },
       limit(n) { limit = n; return q },
       single() { single = 'single'; return q },
       maybeSingle() { single = 'maybe'; return q },
@@ -89,10 +92,14 @@ export function createFakeSupabase() {
     function finish(rows) {
       let data = rows.map((r) => withChildren(table, r, columns))
       if (op === 'select') {
-        if (order) {
-          const dir = order.ascending ? 1 : -1
-          data.sort((a, b) => (a[order.col] > b[order.col] ? dir : a[order.col] < b[order.col] ? -dir : 0))
-        }
+        data.sort((a, b) => {
+          for (const { col, ascending } of orders) {
+            const dir = ascending ? 1 : -1
+            if (a[col] > b[col]) return dir
+            if (a[col] < b[col]) return -dir
+          }
+          return 0
+        })
         data = data.slice(0, limit)
       } else if (columns === null) {
         data = null
