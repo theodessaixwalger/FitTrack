@@ -247,6 +247,63 @@ export async function abandonSession(sessionId) {
   if (error) throw error
 }
 
+// ========== Correction d'une séance terminée ==========
+
+// Corrige les valeurs des séries effectuées d'une séance terminée ; edits = [{ set, values }].
+// Tout est validé avant la première écriture. La séance (dates, durée, statut) n'est pas modifiée.
+export async function updateCompletedSessionSets(session, edits) {
+  const patches = edits.map(({ set, values }) => {
+    const exercise = { position: set.exercise_position, exercise_name: set.exercise_name, kind: set.kind }
+    const row = buildSetRow(session, exercise, set.set_number, 'done', values)
+    return {
+      id: set.id,
+      patch: {
+        reps: row.reps,
+        weight: row.weight,
+        weight_unit: row.weight_unit,
+        duration_seconds: row.duration_seconds,
+        updated_at: row.updated_at
+      }
+    }
+  })
+
+  // shortcut: une requête par série, sans transaction ; un échec en cours de route laisse les
+  // séries précédentes corrigées (l'historique est rechargé pour l'afficher). RPC SQL si besoin.
+  const updated = []
+  for (const { id, patch } of patches) {
+    const { data, error } = await supabase
+      .from('workout_session_sets')
+      .update(patch)
+      .eq('id', id)
+      .eq('session_id', session.id)
+      .select()
+    if (error) throw error
+    // RLS : sans la migration « workout_session_sets_edit_completed », la ligne est filtrée sans erreur
+    if (!data || data.length === 0) {
+      throw new SessionError(
+        'EDIT_NOT_ALLOWED',
+        "La modification des séances terminées n'est pas encore activée dans Supabase : la migration « workout_session_sets_edit_completed » doit être appliquée."
+      )
+    }
+    updated.push(data[0])
+  }
+  return updated
+}
+
+// Supprime définitivement une séance terminée et ses séries (cascade)
+export async function deleteCompletedSession(sessionId) {
+  const { data, error } = await supabase
+    .from('workout_sessions')
+    .delete()
+    .eq('id', sessionId)
+    .eq('status', 'completed')
+    .select('id')
+  if (error) throw error
+  if (!data || data.length === 0) {
+    throw new SessionError('NOT_FOUND', 'Séance introuvable : elle a peut-être déjà été supprimée.')
+  }
+}
+
 // ========== Historique ==========
 
 // shortcut: 100 dernières séances terminées, filtrées côté client ; paginer si l'historique devient long

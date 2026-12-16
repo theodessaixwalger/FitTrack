@@ -4,6 +4,7 @@ import {
   abandonSession,
   buildSessionPlan,
   completeSession,
+  deleteCompletedSession,
   getCompletedSessions,
   getExercisePerformances,
   getInProgressSession,
@@ -12,7 +13,8 @@ import {
   saveSet,
   SessionError,
   skipExercise,
-  startSession
+  startSession,
+  updateCompletedSessionSets
 } from './workoutSessionService.js'
 
 vi.mock('../config/supabase', async () => {
@@ -373,5 +375,76 @@ describe('historique', () => {
   it('photographie : un exercice sans série prévue est copié sans série inventée', () => {
     const plan = buildSessionPlan(program, { id: 'd', name: 'Legs', exercises: [{ exercise_name: 'Squat', sets: [] }] })
     expect(plan.exercises[0]).toEqual({ position: 0, exercise_name: 'Squat', kind: 'strength', sets: [] })
+  })
+})
+
+describe('séance terminée : correction et suppression', () => {
+  async function completed() {
+    const session = await start()
+    const [bench, bike] = session.plan.exercises
+    await saveSet(session, bench, 1, 'done', { reps: 10, weight: 60, weight_unit: 'kg' })
+    await saveSet(session, bench, 2, 'skipped')
+    await saveSet(session, bike, 1, 'done', { duration_seconds: 300 })
+    return completeSession(session)
+  }
+  const doneSet = (session, name) => session.workout_session_sets.find((s) => s.exercise_name === name && s.status === 'done')
+
+  it('corrige charge, unité, répétitions et durée sans toucher à la séance', async () => {
+    const session = await completed()
+    const before = fake.rowsOf('workout_sessions')[0]
+    const bench = doneSet(session, 'Développé couché')
+    const bike = doneSet(session, 'Vélo')
+    const updated = await updateCompletedSessionSets(session, [
+      { set: bench, values: { reps: '12', weight: '135', weight_unit: 'lbs' } },
+      { set: bike, values: { duration_seconds: 420 } }
+    ])
+    expect(updated).toHaveLength(2)
+    expect(sessionSets().find((s) => s.id === bench.id)).toMatchObject({ reps: 12, weight: 135, weight_unit: 'lbs', status: 'done' })
+    expect(sessionSets().find((s) => s.id === bike.id)).toMatchObject({ duration_seconds: 420, reps: null, weight: null })
+    expect(fake.rowsOf('workout_sessions')[0]).toEqual(before) // statut, dates et durée inchangés
+    expect(writesTo('workout_sessions')).toHaveLength(2) // démarrage et fin de séance uniquement
+  })
+
+  it('charge vidée : la série devient au poids du corps (ni charge ni unité)', async () => {
+    const session = await completed()
+    const bench = doneSet(session, 'Développé couché')
+    await updateCompletedSessionSets(session, [{ set: bench, values: { reps: 15, weight: '', weight_unit: 'kg' } }])
+    expect(sessionSets().find((s) => s.id === bench.id)).toMatchObject({ reps: 15, weight: null, weight_unit: null })
+  })
+
+  it("une valeur invalide bloque tout avant la première écriture", async () => {
+    const session = await completed()
+    const writes = writesTo('workout_session_sets').length
+    await expect(updateCompletedSessionSets(session, [
+      { set: doneSet(session, 'Développé couché'), values: { reps: 11, weight: 60, weight_unit: 'kg' } },
+      { set: doneSet(session, 'Vélo'), values: { duration_seconds: 0 } }
+    ])).rejects.toBeInstanceOf(SessionError)
+    expect(writesTo('workout_session_sets')).toHaveLength(writes)
+    expect(doneSet({ workout_session_sets: sessionSets() }, 'Développé couché').reps).toBe(10)
+  })
+
+  it('série non modifiable (RLS sans la migration) : message explicite, pas un succès silencieux', async () => {
+    const session = await completed()
+    const ghost = { ...doneSet(session, 'Développé couché'), id: 'absente' }
+    const error = await updateCompletedSessionSets(session, [{ set: ghost, values: { reps: 5 } }]).catch((e) => e)
+    expect(error).toBeInstanceOf(SessionError)
+    expect(error.code).toBe('EDIT_NOT_ALLOWED')
+    expect(error.message).toMatch(/workout_session_sets_edit_completed/)
+  })
+
+  it('supprime la séance terminée et toutes ses séries', async () => {
+    const session = await completed()
+    await deleteCompletedSession(session.id)
+    expect(fake.rowsOf('workout_sessions')).toHaveLength(0)
+    expect(sessionSets()).toHaveLength(0)
+    expect(await getCompletedSessions(USER)).toEqual([])
+  })
+
+  it('ne supprime jamais une séance en cours par ce biais', async () => {
+    const session = await start()
+    const error = await deleteCompletedSession(session.id).catch((e) => e)
+    expect(error).toBeInstanceOf(SessionError)
+    expect(error.code).toBe('NOT_FOUND')
+    expect(fake.rowsOf('workout_sessions')).toHaveLength(1)
   })
 })
