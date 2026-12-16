@@ -14,7 +14,7 @@ import {
   SessionError,
   skipExercise,
   startSession,
-  updateCompletedSessionSets
+  saveCompletedSessionChanges, updateCompletedSessionSets
 } from './workoutSessionService.js'
 
 vi.mock('../config/supabase', async () => {
@@ -430,6 +430,55 @@ describe('séance terminée : correction et suppression', () => {
     expect(error).toBeInstanceOf(SessionError)
     expect(error.code).toBe('EDIT_NOT_ALLOWED')
     expect(error.message).toMatch(/workout_session_sets_edit_completed/)
+  })
+
+  it('ajoute une série et un exercice oubliés, sans toucher à la séance', async () => {
+    const session = await completed()
+    const before = fake.rowsOf('workout_sessions')[0]
+    const bench = doneSet(session, 'Développé couché')
+    await saveCompletedSessionChanges(session, {
+      additions: [
+        { exercise: { position: bench.exercise_position, exercise_name: 'Développé couché', kind: 'strength' }, setNumber: 3, values: { reps: 8, weight: 60, weight_unit: 'kg' } },
+        { exercise: { position: 5, exercise_name: 'Tractions', kind: 'strength' }, setNumber: 1, values: { reps: 6 } }
+      ]
+    })
+    expect(sessionSets().filter((s) => s.status === 'done')).toHaveLength(4)
+    expect(sessionSets().find((s) => s.exercise_name === 'Tractions')).toMatchObject({ exercise_position: 5, reps: 6, weight: null })
+    expect(fake.rowsOf('workout_sessions')[0]).toEqual(before)
+  })
+
+  it('supprime une série effectuée', async () => {
+    const session = await completed()
+    const bench = doneSet(session, 'Développé couché')
+    await saveCompletedSessionChanges(session, { removedIds: [bench.id] })
+    expect(sessionSets().find((s) => s.id === bench.id)).toBeUndefined()
+    expect(sessionSets().filter((s) => s.status === 'done')).toHaveLength(1)
+  })
+
+  it('refuse de supprimer toutes les séries effectuées', async () => {
+    const session = await completed()
+    const writes = writesTo('workout_session_sets').length
+    const error = await saveCompletedSessionChanges(session, {
+      removedIds: session.workout_session_sets.filter((s) => s.status === 'done').map((s) => s.id)
+    }).catch((e) => e)
+    expect(error.code).toBe('EMPTY_SESSION')
+    expect(writesTo('workout_session_sets')).toHaveLength(writes)
+  })
+
+  it('une série ajoutée invalide bloque tout avant la première écriture', async () => {
+    const session = await completed()
+    const writes = writesTo('workout_session_sets').length
+    await expect(saveCompletedSessionChanges(session, {
+      additions: [{ exercise: { position: 5, exercise_name: 'Tractions', kind: 'strength' }, setNumber: 1, values: { reps: 0 } }]
+    })).rejects.toBeInstanceOf(SessionError)
+    expect(writesTo('workout_session_sets')).toHaveLength(writes)
+  })
+
+  it('suppression refusée par la RLS : message explicite', async () => {
+    const session = await completed()
+    const error = await saveCompletedSessionChanges(session, { removedIds: ['absente'] }).catch((e) => e)
+    expect(error.code).toBe('EDIT_NOT_ALLOWED')
+    expect(error.message).toMatch(/workout_session_sets_edit_structure/)
   })
 
   it('supprime la séance terminée et toutes ses séries', async () => {

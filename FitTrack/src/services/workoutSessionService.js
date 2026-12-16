@@ -247,11 +247,19 @@ export async function abandonSession(sessionId) {
   if (error) throw error
 }
 
-// ========== Correction d'une séance terminée ==========
+// ========== Modification d'une séance terminée ==========
 
-// Corrige les valeurs des séries effectuées d'une séance terminée ; edits = [{ set, values }].
-// Tout est validé avant la première écriture. La séance (dates, durée, statut) n'est pas modifiée.
-export async function updateCompletedSessionSets(session, edits) {
+const editNotAllowed = (migration) =>
+  new SessionError(
+    'EDIT_NOT_ALLOWED',
+    `La modification des séances terminées n'est pas encore activée dans Supabase : la migration « ${migration} » doit être appliquée.`
+  )
+
+// Corrige, ajoute et supprime des séries d'une séance terminée ; la séance elle-même reste inchangée.
+// edits = [{ set, values }], additions = [{ exercise: { position, exercise_name, kind }, setNumber, values }], removedIds = [id].
+// Tout est validé avant la première écriture. Écritures sans transaction, dans l'ordre : ajouts, suppressions, corrections.
+// shortcut: un échec en cours de route laisse une partie des changements appliquée (l'historique est rechargé). RPC SQL si besoin.
+export async function saveCompletedSessionChanges(session, { edits = [], additions = [], removedIds = [] }) {
   const patches = edits.map(({ set, values }) => {
     const exercise = { position: set.exercise_position, exercise_name: set.exercise_name, kind: set.kind }
     const row = buildSetRow(session, exercise, set.set_number, 'done', values)
@@ -266,9 +274,31 @@ export async function updateCompletedSessionSets(session, edits) {
       }
     }
   })
+  const newRows = additions.map(({ exercise, setNumber, values }) => buildSetRow(session, exercise, setNumber, 'done', values))
 
-  // shortcut: une requête par série, sans transaction ; un échec en cours de route laisse les
-  // séries précédentes corrigées (l'historique est rechargé pour l'afficher). RPC SQL si besoin.
+  const doneKept = (session.workout_session_sets ?? []).filter((s) => s.status === 'done' && !removedIds.includes(s.id)).length
+  if (doneKept + newRows.length === 0) {
+    throw new SessionError('EMPTY_SESSION', 'Une séance terminée doit garder au moins une série effectuée.')
+  }
+
+  if (newRows.length > 0) {
+    const { error } = await supabase.from('workout_session_sets').insert(newRows)
+    // Sans la politique d'insertion, Supabase refuse la ligne (42501)
+    if (error) throw error.code === '42501' ? editNotAllowed('workout_session_sets_edit_structure') : error
+  }
+
+  if (removedIds.length > 0) {
+    const { data, error } = await supabase
+      .from('workout_session_sets')
+      .delete()
+      .in('id', removedIds)
+      .eq('session_id', session.id)
+      .select('id')
+    if (error) throw error
+    // RLS : sans la migration, les lignes sont filtrées sans erreur
+    if ((data?.length ?? 0) !== removedIds.length) throw editNotAllowed('workout_session_sets_edit_structure')
+  }
+
   const updated = []
   for (const { id, patch } of patches) {
     const { data, error } = await supabase
@@ -278,17 +308,15 @@ export async function updateCompletedSessionSets(session, edits) {
       .eq('session_id', session.id)
       .select()
     if (error) throw error
-    // RLS : sans la migration « workout_session_sets_edit_completed », la ligne est filtrée sans erreur
-    if (!data || data.length === 0) {
-      throw new SessionError(
-        'EDIT_NOT_ALLOWED',
-        "La modification des séances terminées n'est pas encore activée dans Supabase : la migration « workout_session_sets_edit_completed » doit être appliquée."
-      )
-    }
+    // RLS : sans la migration, la ligne est filtrée sans erreur
+    if (!data || data.length === 0) throw editNotAllowed('workout_session_sets_edit_completed')
     updated.push(data[0])
   }
   return updated
 }
+
+// Corrige seulement les valeurs des séries effectuées
+export const updateCompletedSessionSets = (session, edits) => saveCompletedSessionChanges(session, { edits })
 
 // Supprime définitivement une séance terminée et ses séries (cascade)
 export async function deleteCompletedSession(sessionId) {
