@@ -9,11 +9,18 @@ const formatTime = (iso) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+const EDIT_NOT_ENABLED =
+  "La modification des séances terminées n'est pas encore activée dans Supabase : les migrations « workout_session_sets_edit_completed » et « workout_session_sets_edit_structure » doivent être appliquées."
+
 // Message d'erreur affiché dans la séance : la saisie en cours reste sur l'appareil
-const errorMessage = (err) =>
-  ['network', 'unknown'].includes(classifySessionError(err))
+const errorMessage = (err, isEdit) => {
+  const kind = classifySessionError(err)
+  // Séance terminée : sans les migrations, la RLS refuse l'écriture
+  if (isEdit && kind === 'permission') return EDIT_NOT_ENABLED
+  return ['network', 'unknown'].includes(kind)
     ? `${getSessionErrorMessage(err)} Ta séance et ta saisie sont conservées.`
     : getSessionErrorMessage(err)
+}
 
 // Valeurs affichées dans les champs : série déjà saisie, sinon valeurs prévues (préremplissage seulement)
 function initialValues(exercise, planned, record) {
@@ -40,8 +47,26 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
   const [busyKey, setBusyKey] = useState(null)
   const [error, setError] = useState(null)
 
-  const exercises = session.plan?.exercises ?? []
+  const [addedExercises, setAddedExercises] = useState([])
+  const [newExercise, setNewExercise] = useState({ name: '', kind: 'strength' })
+
+  // Séance terminée rouverte pour la modifier : pas de fin ni d'abandon, chaque ✓ enregistre directement
+  const isEdit = session.status === 'completed'
   const recorded = session.workout_session_sets ?? []
+  // Exercices du programme, puis ceux ajoutés hors programme (déjà enregistrés, ou ajoutés ici sans série validée)
+  const planExercises = session.plan?.exercises ?? []
+  const outOfPlan = []
+  for (const s of recorded) {
+    if (![...planExercises, ...outOfPlan].some((e) => e.position === s.exercise_position)) {
+      outOfPlan.push({ position: s.exercise_position, exercise_name: s.exercise_name, kind: s.kind, sets: [] })
+    }
+  }
+  // shortcut: un exercice ajouté sans série validée n'est pas conservé à la fermeture ; le stocker avec les brouillons si besoin
+  const exercises = [
+    ...planExercises,
+    ...outOfPlan,
+    ...addedExercises.filter((a) => !outOfPlan.some((e) => e.position === a.position))
+  ].sort((a, b) => a.position - b.position)
   const recordFor = (position, setNumber) =>
     recorded.find((s) => s.exercise_position === position && s.set_number === setNumber)
 
@@ -73,14 +98,18 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
       await action()
     } catch (err) {
       console.error('Erreur séance:', err)
-      setError(errorMessage(err))
+      setError(errorMessage(err, isEdit))
     } finally {
       setBusyKey(null)
     }
   }
 
-  const handleSaveSet = (exercise, setNumber, status) =>
-    run(`${exercise.position}:${setNumber}`, async () => {
+  const handleSaveSet = (exercise, setNumber, status) => {
+    if (isEdit && status === 'skipped' && doneCount === 1 && recordFor(exercise.position, setNumber)?.status === 'done') {
+      setError('Une séance terminée doit garder au moins une série effectuée. Pour tout effacer, supprime la séance depuis l’historique.')
+      return
+    }
+    return run(`${exercise.position}:${setNumber}`, async () => {
       const v = valuesFor(exercise, setNumber)
       const values = exercise.kind === 'cardio'
         ? { duration_seconds: (Number(v.min) || 0) * 60 + (Number(v.sec) || 0) }
@@ -93,6 +122,7 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
         return next
       })
     })
+  }
 
   const handleSkipExercise = (exercise) =>
     run(`skip:${exercise.position}`, async () => {
@@ -121,6 +151,27 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
     })
   }
 
+  const handleAddExercise = () => {
+    const name = newExercise.name.trim()
+    if (!name) {
+      setError('Donne un nom à l’exercice à ajouter.')
+      return
+    }
+    const position = Math.max(-1, ...exercises.map((e) => e.position), ...recorded.map((s) => s.exercise_position)) + 1
+    setAddedExercises((prev) => [...prev, { position, exercise_name: name, kind: newExercise.kind, sets: [] }])
+    setNewExercise((prev) => ({ ...prev, name: '' }))
+    setError(null)
+  }
+
+  // Séance terminée : les valeurs non validées (✓) sont abandonnées à la fermeture
+  const handleClose = () => {
+    if (isEdit) {
+      if (Object.keys(drafts).length > 0 && !confirm('Certaines séries ne sont pas validées (✓) et seront perdues. Fermer quand même ?')) return
+      clearSessionDrafts(session.id)
+    }
+    onClose()
+  }
+
   const doneCount = recorded.filter((s) => s.status === 'done').length
   const remaining = exercises.filter((ex) => setNumbersFor(ex).some((n) => !recordFor(ex.position, n))).length
 
@@ -130,13 +181,15 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
         <div className="modal-header">
           <div style={{ minWidth: 0 }}>
             <h2 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {session.plan?.day_name || 'Séance'}
+              {isEdit ? 'Modifier · ' : ''}{session.plan?.day_name || 'Séance'}
             </h2>
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600, marginTop: '4px' }}>
-              Commencée à {formatTime(session.started_at)} · {remaining === 0 ? 'tous les exercices sont saisis' : `${remaining} exercice${remaining > 1 ? 's' : ''} restant${remaining > 1 ? 's' : ''}`}
+              {isEdit
+                ? `Séance du ${new Date(session.completed_at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })} · chaque ✓ enregistre la série`
+                : <>Commencée à {formatTime(session.started_at)} · {remaining === 0 ? 'tous les exercices sont saisis' : `${remaining} exercice${remaining > 1 ? 's' : ''} restant${remaining > 1 ? 's' : ''}`}</>}
             </div>
           </div>
-          <button className="modal-close" onClick={onClose} aria-label="Réduire la séance (elle reste en cours)">
+          <button className="modal-close" onClick={handleClose} aria-label={isEdit ? 'Fermer' : 'Réduire la séance (elle reste en cours)'}>
             <X weight="bold" size={22} />
           </button>
         </div>
@@ -157,7 +210,7 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
                       {done}/{numbers.length} {isCardio ? 'intervalle(s)' : 'série(s)'} effectuée(s)
                     </div>
                   </div>
-                  {!isFinished && (
+                  {!isFinished && !isEdit && (
                     <button
                       type="button"
                       className="row-action"
@@ -269,6 +322,21 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
               </div>
             )
           })}
+
+          <div className="card" style={{ padding: '14px', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <input className="input" aria-label="Nom de l’exercice à ajouter" placeholder="Ajouter un exercice"
+              value={newExercise.name} onChange={(e) => setNewExercise((prev) => ({ ...prev, name: e.target.value }))}
+              style={{ flex: 1, minWidth: '140px', padding: '8px' }} />
+            <select className="input" aria-label="Type de l’exercice à ajouter"
+              value={newExercise.kind} onChange={(e) => setNewExercise((prev) => ({ ...prev, kind: e.target.value }))}
+              style={{ width: 'auto', padding: '8px 4px' }}>
+              <option value="strength">Musculation</option>
+              <option value="cardio">Cardio</option>
+            </select>
+            <button type="button" className="row-action" disabled={!!busyKey} onClick={handleAddExercise}>
+              <Plus size={14} /> Exercice
+            </button>
+          </div>
         </div>
 
         <div className="modal-footer" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
@@ -282,30 +350,38 @@ function WorkoutSessionModal({ session, onSessionChange, onClose, onCompleted, o
               {error}
             </div>
           )}
-          <button
-            type="button"
-            className="btn"
-            disabled={!!busyKey || doneCount === 0}
-            onClick={handleComplete}
-            style={{ width: '100%' }}
-          >
-            <FlagCheckered size={18} weight="bold" />
-            {busyKey === 'complete' ? 'Enregistrement…' : 'Terminer la séance'}
-          </button>
-          {doneCount === 0 && (
-            <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', textAlign: 'center' }}>
-              Valide au moins une série pour pouvoir terminer.
-            </div>
+          {isEdit ? (
+            <button type="button" className="btn" disabled={!!busyKey} onClick={handleClose} style={{ width: '100%' }}>
+              Fermer
+            </button>
+          ) : (
+            <>
+            <button
+              type="button"
+              className="btn"
+              disabled={!!busyKey || doneCount === 0}
+              onClick={handleComplete}
+              style={{ width: '100%' }}
+            >
+              <FlagCheckered size={18} weight="bold" />
+              {busyKey === 'complete' ? 'Enregistrement…' : 'Terminer la séance'}
+            </button>
+            {doneCount === 0 && (
+              <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', textAlign: 'center' }}>
+                Valide au moins une série pour pouvoir terminer.
+              </div>
+            )}
+            <button
+              type="button"
+              className="row-action is-danger"
+              disabled={!!busyKey}
+              onClick={handleAbandon}
+              style={{ alignSelf: 'center' }}
+            >
+              <Trash size={14} /> Abandonner la séance
+            </button>
+            </>
           )}
-          <button
-            type="button"
-            className="row-action is-danger"
-            disabled={!!busyKey}
-            onClick={handleAbandon}
-            style={{ alignSelf: 'center' }}
-          >
-            <Trash size={14} /> Abandonner la séance
-          </button>
         </div>
       </div>
     </div>

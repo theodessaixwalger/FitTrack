@@ -83,6 +83,7 @@ function Training() {
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [sessionLoadError, setSessionLoadError] = useState(null);
   const [abandoningSession, setAbandoningSession] = useState(false);
+  const [editedSession, setEditedSession] = useState(null); // séance terminée rouverte pour modification
 
   useEffect(() => {
     loadUser();
@@ -697,6 +698,17 @@ function Training() {
     />
   );
 
+  const sessionEditModal = editedSession && (
+    <WorkoutSessionModal
+      session={editedSession}
+      onSessionChange={setEditedSession}
+      onClose={() => {
+        setEditedSession(null);
+        setHistoryRefreshKey((k) => k + 1);
+      }}
+    />
+  );
+
   if (!program) {
     return (
       <div className="page">
@@ -741,7 +753,7 @@ function Training() {
               Créer un programme
             </button>
           </div>
-          <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} />
+          <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} onEdit={setEditedSession} />
         </div>
 
         {/* Modal Nouveau Programme */}
@@ -781,6 +793,7 @@ function Training() {
         )}
 
         {sessionModal}
+        {sessionEditModal}
       </div>
     );
   }
@@ -914,11 +927,12 @@ function Training() {
           </div>
         )}
 
-        <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} />
+        <WorkoutSessionHistory userId={userId} refreshKey={historyRefreshKey} onEdit={setEditedSession} />
       </div>
 
       {/* Séance en cours */}
       {sessionModal}
+      {sessionEditModal}
 
       {/* Modal Nouveau Jour */}
       {showNewDay && (
